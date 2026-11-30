@@ -215,9 +215,8 @@ that's what pctl scenarios prove for real.
 - `apple` (macOS): Swift unit tests, then the e2e suite against a native
   Synapse (`scripts/synapse-native.sh` — macOS runners have no Docker).
   Failure artifacts (screenshots, state, logs, crash reports, Synapse log)
-  are uploaded as `e2e-artifacts`. It only runs when `crates/`, `apple/`,
-  `Cargo.*`, `scripts/`, the Synapse config or the workflow change; to force
-  it, use "Run workflow" on the CI workflow (`gh workflow run CI`).
+  are uploaded as `e2e-artifacts`. Runs on every push/PR (~4–8 min with
+  warm caches); re-run everything with `gh workflow run CI`.
 - CI builds the Rust library in **debug**, unlike a local
   `./scripts/build-apple.sh` (release). Debug exposes stack-depth bugs
   release hides — reproduce CI-only crashes with `./scripts/build-apple.sh debug`.
