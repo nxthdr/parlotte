@@ -1,3 +1,4 @@
+use crate::stack::BlockOnLargeStack;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
@@ -72,7 +73,7 @@ impl ParlotteClient {
             message: format!("failed to create tokio runtime: {e}"),
         })?;
 
-        let client = runtime.block_on(async {
+        let client = runtime.block_on_large_stack(async {
             let mut builder = Client::builder()
                 .homeserver_url(homeserver_url)
                 .handle_refresh_tokens()
@@ -119,7 +120,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let response =
                 client
                     .matrix_auth()
@@ -164,7 +165,7 @@ impl ParlotteClient {
     /// After authentication, the homeserver redirects to `redirect_url` with a `loginToken` parameter.
     pub fn sso_login_url(&self, redirect_url: &str, idp_id: Option<&str>) -> Result<String> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .matrix_auth()
                 .get_sso_login_url(redirect_url, idp_id)
@@ -178,7 +179,7 @@ impl ParlotteClient {
     /// Complete SSO login using the callback URL containing the loginToken.
     pub fn login_sso_callback(&self, callback_url: &str) -> Result<SessionInfo> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let url = url::Url::parse(callback_url).map_err(|e| ParlotteError::Auth {
                 message: format!("invalid callback URL: {e}"),
             })?;
@@ -216,7 +217,7 @@ impl ParlotteClient {
     /// Log in with username and password.
     pub fn login(&self, username: &str, password: &str) -> Result<SessionInfo> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .matrix_auth()
                 .login_username(username, password)
@@ -258,7 +259,7 @@ impl ParlotteClient {
     /// Restore a previously saved session.
     pub fn restore_session(&self, session_data: MatrixSessionData) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let user_id = matrix_sdk::ruma::UserId::parse(&session_data.user_id).map_err(|e| {
                 ParlotteError::Auth {
                     message: format!("invalid user ID: {e}"),
@@ -292,7 +293,7 @@ impl ParlotteClient {
     /// the app can catch (e.g. `dev.nxthdr.parlotte:/oauth-callback`).
     pub fn oidc_login_url(&self, redirect_uri: &str) -> Result<String> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let redirect = url::Url::parse(redirect_uri).map_err(|e| ParlotteError::Auth {
                 message: format!("invalid redirect URI: {e}"),
             })?;
@@ -327,7 +328,7 @@ impl ParlotteClient {
     /// to (including the `code` and `state` query parameters).
     pub fn oidc_finish_login(&self, callback_url: &str) -> Result<SessionInfo> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let url = url::Url::parse(callback_url).map_err(|e| ParlotteError::Auth {
                 message: format!("invalid callback URL: {e}"),
             })?;
@@ -423,7 +424,7 @@ impl ParlotteClient {
     /// Restore a previously-saved OIDC session.
     pub fn oidc_restore_session(&self, data: OidcSessionData) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let user_id = matrix_sdk::ruma::UserId::parse(&data.user_id).map_err(|e| {
                 ParlotteError::Auth {
                     message: format!("invalid user ID: {e}"),
@@ -457,7 +458,7 @@ impl ParlotteClient {
     /// Get the profile (display name and avatar URL) of the logged-in user.
     pub fn get_profile(&self) -> Result<UserProfile> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let account = client.account();
             let display_name =
                 account
@@ -484,7 +485,7 @@ impl ParlotteClient {
     /// Set the display name of the logged-in user.
     pub fn set_display_name(&self, name: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .account()
                 .set_display_name(Some(name))
@@ -507,7 +508,7 @@ impl ParlotteClient {
                 })?;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let mxc_url = client
                 .account()
                 .upload_avatar(&mime, data)
@@ -523,7 +524,7 @@ impl ParlotteClient {
     /// Remove the logged-in user's avatar.
     pub fn remove_avatar(&self) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .account()
                 .set_avatar_url(None)
@@ -538,7 +539,7 @@ impl ParlotteClient {
     /// filtered out of sync responses by the server.
     pub fn ignore_user(&self, user_id: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let user_id =
                 matrix_sdk::ruma::UserId::parse(user_id).map_err(|e| ParlotteError::Unknown {
                     message: format!("invalid user ID: {e}"),
@@ -558,7 +559,7 @@ impl ParlotteClient {
     /// Remove a user from the global ignore list.
     pub fn unignore_user(&self, user_id: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let user_id =
                 matrix_sdk::ruma::UserId::parse(user_id).map_err(|e| ParlotteError::Unknown {
                     message: format!("invalid user ID: {e}"),
@@ -580,7 +581,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let raw = client
                 .account()
                 .account_data::<IgnoredUserListEventContent>()
@@ -613,7 +614,7 @@ impl ParlotteClient {
     /// access/refresh tokens un-revoked at the provider.
     pub fn logout(&self) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             self.sync_manager.stop();
             client.logout().await.map_err(|e| ParlotteError::Auth {
                 message: e.to_string(),
@@ -625,7 +626,7 @@ impl ParlotteClient {
     /// Get a list of all joined and invited rooms.
     pub fn rooms(&self) -> Result<Vec<RoomInfo>> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let joined = client.joined_rooms();
             let invited = client.invited_rooms();
             tracing::debug!(
@@ -710,7 +711,7 @@ impl ParlotteClient {
     /// so the UI can match the optimistic placeholder to its real echo.
     pub fn send_message(&self, room_id: &str, body: &str) -> Result<String> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -739,7 +740,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -785,7 +786,7 @@ impl ParlotteClient {
     /// token from a previous `MessageBatch::end_token` to load older history.
     pub fn messages(&self, room_id: &str, limit: u64, from: Option<&str>) -> Result<MessageBatch> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -959,7 +960,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -998,7 +999,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1030,7 +1031,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             // Validate both IDs before the room lookup so invalid input is
             // reported as such regardless of whether the room exists.
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
@@ -1063,7 +1064,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1092,7 +1093,7 @@ impl ParlotteClient {
     /// Set the display name of a room. Requires appropriate power level.
     pub fn set_room_name(&self, room_id: &str, name: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1117,7 +1118,7 @@ impl ParlotteClient {
     /// Requires appropriate power level.
     pub fn set_room_topic(&self, room_id: &str, topic: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1162,7 +1163,9 @@ impl ParlotteClient {
     pub fn sync_once(&self) -> Result<()> {
         self.ensure_event_cache()?;
         tracing::debug!("sync_once starting");
-        let result = self.runtime.block_on(SyncManager::sync_once(self.client()));
+        let result = self
+            .runtime
+            .block_on_large_stack(SyncManager::sync_once(self.client()));
         match &result {
             Ok(()) => tracing::debug!("sync_once completed"),
             Err(e) => tracing::warn!("sync_once failed: {e}"),
@@ -1257,7 +1260,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::events::InitialStateEvent;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let mut request = CreateRoomRequest::new();
             request.name = Some(name.to_owned());
 
@@ -1289,7 +1292,7 @@ impl ParlotteClient {
     /// sorts into the Direct-messages section. Returns the new room ID.
     pub fn create_dm(&self, user_id: &str) -> Result<String> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let user_id =
                 matrix_sdk::ruma::UserId::parse(user_id).map_err(|e| ParlotteError::Room {
                     message: format!("invalid user ID: {e}"),
@@ -1319,7 +1322,7 @@ impl ParlotteClient {
     /// depending on server config). `limit` caps the number of results.
     pub fn search_users(&self, term: &str, limit: u64) -> Result<Vec<UserSearchResult>> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let response =
                 client
                     .search_users(term, limit)
@@ -1345,7 +1348,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let request = get_public_rooms_filtered::v3::Request::new();
             let response =
                 client
@@ -1372,7 +1375,7 @@ impl ParlotteClient {
     /// Invite a user to a room.
     pub fn invite_user(&self, room_id: &str, user_id: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1410,7 +1413,7 @@ impl ParlotteClient {
     /// Join a room by its ID.
     pub fn join_room(&self, room_id: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id =
                 OwnedRoomId::try_from(room_id.to_owned()).map_err(|e| ParlotteError::Room {
                     message: format!("invalid room ID: {e}"),
@@ -1430,7 +1433,7 @@ impl ParlotteClient {
     /// Leave a room by its ID.
     pub fn leave_room(&self, room_id: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1454,7 +1457,7 @@ impl ParlotteClient {
     /// the target's current and target levels.
     pub fn set_user_power_level(&self, room_id: &str, user_id: &str, level: i64) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1489,7 +1492,7 @@ impl ParlotteClient {
     /// Kick a user from a room. Reason is optional and shown to the kicked user.
     pub fn kick_user(&self, room_id: &str, user_id: &str, reason: Option<String>) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1519,7 +1522,7 @@ impl ParlotteClient {
     /// Ban a user from a room. Reason is optional.
     pub fn ban_user(&self, room_id: &str, user_id: &str, reason: Option<String>) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1549,7 +1552,7 @@ impl ParlotteClient {
     /// Unban a previously-banned user.
     pub fn unban_user(&self, room_id: &str, user_id: &str, reason: Option<String>) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1582,7 +1585,7 @@ impl ParlotteClient {
         use matrix_sdk::ruma::OwnedEventId;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1618,7 +1621,7 @@ impl ParlotteClient {
     /// The SDK internally debounces repeated calls with `is_typing: true`.
     pub fn send_typing_notice(&self, room_id: &str, is_typing: bool) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1682,7 +1685,7 @@ impl ParlotteClient {
         };
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1735,7 +1738,7 @@ impl ParlotteClient {
         }
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let request = MediaRequestParameters {
                 source,
                 format: MediaFormat::File,
@@ -1755,7 +1758,7 @@ impl ParlotteClient {
         use matrix_sdk::RoomMemberships;
 
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -1807,7 +1810,7 @@ impl ParlotteClient {
     /// (e.g. cross-signing isn't set up yet).
     pub fn is_last_device(&self) -> Result<Option<bool>> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .encryption()
                 .recovery()
@@ -1831,7 +1834,7 @@ impl ParlotteClient {
     /// that and (for password logins) retry after re-entering the password.
     pub fn enable_recovery(&self, passphrase: Option<&str>) -> Result<String> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .encryption()
                 .bootstrap_cross_signing(None)
@@ -1886,7 +1889,7 @@ impl ParlotteClient {
     /// default secret storage key.
     pub fn disable_recovery(&self) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .encryption()
                 .recovery()
@@ -1903,7 +1906,7 @@ impl ParlotteClient {
     /// `Incomplete`.
     pub fn recover(&self, recovery_key: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let recovery = client.encryption().recovery();
             // A failure here almost always means the key didn't open secret
             // storage — i.e. it's the wrong key or has a typo. Surface that
@@ -1977,7 +1980,7 @@ impl ParlotteClient {
     /// decrypt history.
     pub fn download_room_keys(&self, room_id: &str) -> Result<()> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
                 message: format!("invalid room ID: {e}"),
             })?;
@@ -2000,7 +2003,7 @@ impl ParlotteClient {
     /// predates the current backup). Returns the new key to show once.
     pub fn reset_recovery_key(&self) -> Result<String> {
         let client = self.client();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             client
                 .encryption()
                 .recovery()
@@ -2031,7 +2034,7 @@ impl ParlotteClient {
     pub fn begin_reset_identity(&self) -> Result<Option<String>> {
         let client = self.client();
         let active_reset = self.active_reset.clone();
-        self.runtime.block_on(async move {
+        self.runtime.block_on_large_stack(async move {
             let handle = client
                 .encryption()
                 .recovery()
@@ -2078,7 +2081,7 @@ impl ParlotteClient {
     pub fn finish_reset_identity(&self) -> Result<String> {
         let client = self.client();
         let active_reset = self.active_reset.clone();
-        self.runtime.block_on(async move {
+        self.runtime.block_on_large_stack(async move {
             // Take the handle out of the mutex in its own scope so the guard is
             // dropped before the (potentially minutes-long) `reset(..)` await.
             // Holding it across the await would block `cancel_reset_identity`
@@ -2123,7 +2126,7 @@ impl ParlotteClient {
     /// Safe to call when no reset is in progress.
     pub fn cancel_reset_identity(&self) {
         let active_reset = self.active_reset.clone();
-        self.runtime.block_on(async move {
+        self.runtime.block_on_large_stack(async move {
             if let Some(handle) = active_reset.lock().await.take() {
                 handle.cancel().await;
             }
@@ -2142,7 +2145,7 @@ impl ParlotteClient {
         let active = self.active_verification.clone();
         let listener_for_handler = listener.clone();
 
-        let handle = self.runtime.block_on(async move {
+        let handle = self.runtime.block_on_large_stack(async move {
             client.add_event_handler(
                 move |event: ToDeviceKeyVerificationRequestEvent, client: matrix_sdk::Client| {
                     let listener = listener_for_handler.clone();
@@ -2185,7 +2188,7 @@ impl ParlotteClient {
     pub fn request_self_verification(&self) -> Result<VerificationRequestInfo> {
         let client = self.client();
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let user_id = client.user_id().ok_or_else(|| ParlotteError::Auth {
                 message: "not logged in".to_string(),
             })?;
@@ -2234,7 +2237,7 @@ impl ParlotteClient {
     /// Accept an incoming verification request (receiver side).
     pub fn accept_verification(&self) -> Result<()> {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let guard = active.lock().await;
             let request = guard
                 .request
@@ -2251,7 +2254,7 @@ impl ParlotteClient {
     /// Transition the active verification into a SAS (emoji) flow.
     pub fn start_sas_verification(&self) -> Result<()> {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let sas_opt = {
                 let guard = active.lock().await;
                 let request = guard
@@ -2276,7 +2279,7 @@ impl ParlotteClient {
     /// Confirm the SAS emojis matched. Completes the verification on our side.
     pub fn confirm_sas_verification(&self) -> Result<()> {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let guard = active.lock().await;
             let sas = guard.sas.as_ref().ok_or_else(|| ParlotteError::Unknown {
                 message: "no SAS verification in progress".to_string(),
@@ -2290,7 +2293,7 @@ impl ParlotteClient {
     /// Signal that the emojis did not match; cancels the verification.
     pub fn sas_mismatch(&self) -> Result<()> {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let guard = active.lock().await;
             let sas = guard.sas.as_ref().ok_or_else(|| ParlotteError::Unknown {
                 message: "no SAS verification in progress".to_string(),
@@ -2304,7 +2307,7 @@ impl ParlotteClient {
     /// Cancel the active verification request (or SAS if one was started).
     pub fn cancel_verification(&self) -> Result<()> {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let guard = active.lock().await;
             if let Some(sas) = guard.sas.as_ref() {
                 sas.cancel().await.map_err(|e| ParlotteError::Unknown {
@@ -2325,7 +2328,7 @@ impl ParlotteClient {
     /// it so the key-exchange can proceed.
     fn refresh_sas_from_request(&self) {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let sas_to_accept = {
                 let mut guard = active.lock().await;
                 if guard.sas.is_some() {
@@ -2364,7 +2367,7 @@ impl ParlotteClient {
         // Opportunistically pick up a SAS that was created by the other side.
         self.refresh_sas_from_request();
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let guard = active.lock().await;
             guard.request.as_ref()?;
             verification::derive_state(&guard).ok()
@@ -2375,7 +2378,7 @@ impl ParlotteClient {
     /// dismissal from the UI).
     pub fn clear_verification(&self) {
         let active = self.active_verification.clone();
-        self.runtime.block_on(async {
+        self.runtime.block_on_large_stack(async {
             let mut guard = active.lock().await;
             guard.request = None;
             guard.sas = None;
@@ -2588,7 +2591,7 @@ impl Drop for ParlotteClient {
         let timeline_manager = &self.timeline_manager;
         let active_verification = self.active_verification.clone();
 
-        self.runtime.block_on(async move {
+        self.runtime.block_on_large_stack(async move {
             // Stop sync and await the aborted loop so its Client clone is freed.
             sync_manager.drain().await;
             // Tear down the active room timeline likewise; the Timeline holds a

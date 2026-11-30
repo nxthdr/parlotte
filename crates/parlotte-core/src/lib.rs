@@ -6,6 +6,7 @@ pub mod message;
 pub mod recovery;
 pub mod room;
 pub mod session;
+mod stack;
 pub mod sync;
 pub mod timeline;
 pub mod verification;

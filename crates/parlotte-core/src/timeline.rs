@@ -13,6 +13,7 @@
 //! room tears the previous one down. All send operations act on the active
 //! timeline so they produce local echoes that flow back through the snapshot.
 
+use crate::stack::BlockOnLargeStack;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -103,7 +104,7 @@ impl TimelineManager {
         // the runtime).
         self.stop(runtime);
 
-        let (timeline, stop_flag, join) = runtime.block_on(async {
+        let (timeline, stop_flag, join) = runtime.block_on_large_stack(async {
             let room = client
                 .get_room(&owned_room_id)
                 .ok_or_else(|| ParlotteError::Room {
@@ -191,7 +192,7 @@ impl TimelineManager {
         let Some(timeline) = self.timeline_for(&room_id) else {
             return Ok(true);
         };
-        runtime.block_on(async {
+        runtime.block_on_large_stack(async {
             timeline
                 .paginate_backwards(num_events)
                 .await
@@ -214,7 +215,7 @@ impl TimelineManager {
         let timeline = self.require_timeline(&room_id)?;
         let content =
             AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent::text_plain(body));
-        runtime.block_on(async {
+        runtime.block_on_large_stack(async {
             timeline
                 .send(content)
                 .await
@@ -241,7 +242,7 @@ impl TimelineManager {
         })?;
         let timeline = self.require_timeline(&room_id)?;
         let content = RoomMessageEventContentWithoutRelation::text_plain(body);
-        runtime.block_on(async {
+        runtime.block_on_large_stack(async {
             timeline
                 .send_reply(content, event_id)
                 .await
@@ -270,7 +271,7 @@ impl TimelineManager {
         })?;
         let timeline = self.require_timeline(&room_id)?;
         let item_id = TimelineEventItemId::EventId(event_id);
-        runtime.block_on(async {
+        runtime.block_on_large_stack(async {
             timeline
                 .toggle_reaction(&item_id, key)
                 .await
@@ -302,7 +303,7 @@ impl TimelineManager {
         if let Some(generation) = generation {
             generation.stop_flag.store(true, Ordering::SeqCst);
             generation.join.abort();
-            runtime.block_on(async {
+            runtime.block_on_large_stack(async {
                 let _ = generation.join.await;
             });
         }

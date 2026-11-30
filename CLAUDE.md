@@ -22,7 +22,7 @@ parlotte/
 
 The core is the heart of parlotte. It wraps `matrix-sdk` (v0.18) behind a clean, platform-agnostic API. Every platform UI consumes only this API — no platform-specific code touches the Matrix SDK directly.
 
-Key type: `ParlotteClient` — owns a `matrix_sdk::Client` and a `tokio::Runtime`. All public methods are synchronous (using `runtime.block_on()`), making them trivial to call from any FFI boundary.
+Key type: `ParlotteClient` — owns a `matrix_sdk::Client` and a `tokio::Runtime`. All public methods are synchronous (via `block_on_large_stack`, `stack.rs`), making them trivial to call from any FFI boundary. Never call `runtime.block_on` directly: it polls on the caller's thread, and FFI callers' small stacks (GCD: ~512 KiB) overflow on matrix-sdk futures.
 
 Modules:
 - `client.rs` — `ParlotteClient`: login, logout, rooms, messages, sync, event listener
