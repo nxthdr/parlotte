@@ -32,9 +32,14 @@ log() { echo "[synapse-native] $*"; }
 start() {
     mkdir -p "$DIR"
     if [[ ! -x "$VENV/bin/python" ]]; then
-        log "creating venv with $PYTHON and installing matrix-synapse==$VERSION..."
+        log "creating venv with $PYTHON..."
         "$PYTHON" -m venv "$VENV"
         "$VENV/bin/pip" install --quiet --upgrade pip
+    fi
+    # Reinstall when the pinned version moved (Renovate bump, stale CI cache).
+    installed="$("$VENV/bin/python" -c 'import synapse; print(synapse.__version__)' 2>/dev/null || true)"
+    if [[ "$installed" != "$VERSION" ]]; then
+        log "installing matrix-synapse==$VERSION (had: ${installed:-none})..."
         "$VENV/bin/pip" install --quiet "matrix-synapse==$VERSION"
     fi
 

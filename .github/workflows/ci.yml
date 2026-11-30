@@ -5,12 +5,38 @@ on:
     branches: [main, "renovate/**"]
   pull_request:
     branches: [main]
+  # "Run workflow" button: runs every job, ignoring the path filter below.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Decides whether the macOS job is worth ~7 minutes: only when code that
+  # can affect the app changed. A skipped job still satisfies required
+  # status checks (a workflow-level `paths:` filter would leave them pending).
+  changes:
+    name: Detect app changes
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            app:
+              - 'crates/**'
+              - 'apple/**'
+              - 'Cargo.lock'
+              - 'Cargo.toml'
+              - 'scripts/**'
+              - 'tests/integration/docker-compose.yml'
+              - 'tests/integration/synapse/**'
+              - '.github/workflows/ci.yml'
+
   rust:
     name: Rust (fmt, clippy, unit tests)
     runs-on: ubuntu-latest
@@ -24,6 +50,8 @@ jobs:
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
 
       - name: Format check
         run: cargo fmt --all --check
@@ -45,14 +73,21 @@ jobs:
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
 
       - name: Integration tests
         run: ./scripts/run-integration-tests.sh --test-threads=1
 
   apple:
     name: Swift unit tests + end-to-end scenarios
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      # Outside target/, so rust-cache doesn't sweep Synapse into its cache.
+      SYNAPSE_DIR: ${{ github.workspace }}/../synapse-native
     steps:
       - uses: actions/checkout@v7
 
@@ -61,6 +96,8 @@ jobs:
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
 
       # macOS runners have no Docker, so Synapse runs natively (same version
       # and test config as tests/integration/docker-compose.yml).
@@ -68,6 +105,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Cache Synapse install
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SYNAPSE_DIR }}/venv
+          key: synapse-venv-${{ runner.os }}-py3.12-${{ hashFiles('tests/integration/docker-compose.yml') }}
 
       - name: Start Synapse
         run: ./scripts/synapse-native.sh start
@@ -87,18 +130,17 @@ jobs:
         working-directory: apple/Parlotte
         run: swift run E2ERunner
 
-      - name: Collect crash reports
+      - name: Collect crash reports and Synapse log
         if: failure()
         run: |
           mkdir -p target/e2e/crash-reports
           cp ~/Library/Logs/DiagnosticReports/Parlotte* target/e2e/crash-reports/ 2>/dev/null || true
+          cp "$SYNAPSE_DIR/homeserver.log" target/e2e/ 2>/dev/null || true
 
       - name: Upload e2e failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-artifacts
-          path: |
-            target/e2e/
-            target/synapse-native/homeserver.log
+          path: target/e2e/
           if-no-files-found: ignore
