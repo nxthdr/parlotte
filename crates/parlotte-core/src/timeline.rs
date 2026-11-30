@@ -23,7 +23,7 @@ use matrix_sdk::ruma::events::room::message::{
 use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
 use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId};
 use matrix_sdk::Client;
-use matrix_sdk_ui::eyeball_im::Vector;
+use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
     EventSendState, MsgLikeKind, ReactionStatus, RoomExt, Timeline, TimelineEventItemId,
     TimelineItem, TimelineItemContent,
@@ -32,6 +32,9 @@ use matrix_sdk_ui::timeline::{
 use crate::client::{extract_body_and_formatted, extract_media_info, message_type_str};
 use crate::error::{ParlotteError, Result};
 use crate::message::{MessageInfo, ReactionInfo};
+
+/// Events to back-paginate when the SDK resets the open timeline to empty.
+const RESET_REFILL_EVENTS: u16 = 30;
 
 /// Callback trait for timeline updates. `on_timeline_update` is invoked with a
 /// complete, ordered (oldest-first) snapshot of the room's renderable messages
@@ -125,6 +128,7 @@ impl TimelineManager {
             let loop_stop = stop_flag.clone();
             let loop_listener = listener.clone();
 
+            let loop_timeline = timeline.clone();
             let join = tokio::spawn(async move {
                 pin_mut!(stream);
                 let mut items: Vector<Arc<TimelineItem>> = initial;
@@ -132,13 +136,30 @@ impl TimelineManager {
                     if loop_stop.load(Ordering::SeqCst) {
                         break;
                     }
+                    let was_reset = diffs
+                        .iter()
+                        .any(|d| matches!(d, VectorDiff::Clear | VectorDiff::Reset { .. }));
                     for diff in diffs {
                         diff.apply(&mut items);
                     }
                     if loop_stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    loop_listener.on_timeline_update(snapshot(&items));
+                    let messages = snapshot(&items);
+                    let emptied = messages.is_empty();
+                    loop_listener.on_timeline_update(messages);
+                    // The SDK clears the event cache wholesale in some cases —
+                    // notably when the ignored-users list changes — leaving the
+                    // open room blank (even the user's own messages) until the
+                    // user scrolls. Refill it. Only after a reset that left
+                    // nothing to show, so a genuinely empty room can't loop:
+                    // its pagination reaches the start without another reset.
+                    if was_reset && emptied {
+                        if let Err(e) = loop_timeline.paginate_backwards(RESET_REFILL_EVENTS).await
+                        {
+                            tracing::warn!("refill after timeline reset failed: {e}");
+                        }
+                    }
                 }
             });
 

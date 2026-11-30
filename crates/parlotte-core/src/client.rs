@@ -4,7 +4,9 @@ use matrix_sdk::authentication::oauth::registration::{
 };
 use matrix_sdk::authentication::oauth::{ClientId, OAuthSession, UserSession};
 use matrix_sdk::encryption::recovery::IdentityResetHandle;
-use matrix_sdk::encryption::CrossSigningResetAuthType;
+use matrix_sdk::encryption::{
+    BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
+};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::events::AnySyncTimelineEvent;
@@ -73,7 +75,17 @@ impl ParlotteClient {
         let client = runtime.block_on(async {
             let mut builder = Client::builder()
                 .homeserver_url(homeserver_url)
-                .handle_refresh_tokens();
+                .handle_refresh_tokens()
+                // matrix-sdk defaults to `Manual`: room keys are never pulled
+                // from the server-side backup, so after entering the recovery
+                // key on a new device (or reinstall) old encrypted history
+                // stayed "Unable to decrypt" forever. Fetch a room's key from
+                // backup when one of its events fails to decrypt — lazy, so a
+                // large backup isn't downloaded wholesale.
+                .with_encryption_settings(EncryptionSettings {
+                    backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+                    ..Default::default()
+                });
 
             if let Some(path) = store_path {
                 builder = builder.sqlite_store(path, None);
@@ -83,17 +95,9 @@ impl ParlotteClient {
                 message: e.to_string(),
             })?;
 
-            // Enable the event cache up front. The matrix-sdk Timeline is backed
-            // by the event cache, which only accumulates events from syncs that
-            // happen *after* it is subscribed. Subscribing here — before login
-            // and sync — ensures every room's timeline can show live history
-            // when it is later opened. Idempotent and cheap.
-            client
-                .event_cache()
-                .subscribe()
-                .map_err(|e| ParlotteError::Unknown {
-                    message: format!("failed to enable event cache: {e}"),
-                })?;
+            // NB: the event cache is NOT subscribed here — see
+            // `ensure_event_cache`. Doing it before login killed the SDK's
+            // redecryptor for the whole session.
 
             Ok::<_, ParlotteError>(client)
         })?;
@@ -1134,8 +1138,29 @@ impl ParlotteClient {
         })
     }
 
+    /// Subscribe the event cache (which backs the Timeline). Idempotent.
+    ///
+    /// Must run once the client is authenticated — the first sync and the
+    /// first timeline are the call sites. The cache's redecryptor (which
+    /// re-decrypts "Unable to decrypt" events when their room key arrives
+    /// late, or is fetched from key backup) attaches to the OlmMachine when
+    /// the cache is subscribed; with no OlmMachine yet (before login/restore)
+    /// that background task exits for good, so UTDs never healed. Subscribing
+    /// before the first sync still means every synced event is cached.
+    fn ensure_event_cache(&self) -> Result<()> {
+        // `subscribe` spawns its background tasks onto the current runtime.
+        let _guard = self.runtime.enter();
+        self.client()
+            .event_cache()
+            .subscribe()
+            .map_err(|e| ParlotteError::Unknown {
+                message: format!("failed to enable event cache: {e}"),
+            })
+    }
+
     /// Perform a single sync cycle. Useful for tests and initial sync.
     pub fn sync_once(&self) -> Result<()> {
+        self.ensure_event_cache()?;
         tracing::debug!("sync_once starting");
         let result = self.runtime.block_on(SyncManager::sync_once(self.client()));
         match &result {
@@ -1149,6 +1174,7 @@ impl ParlotteClient {
     /// The listener is called after each successful sync response.
     /// Uses long-polling (30s timeout) instead of periodic polling.
     pub fn start_sync(&self, listener: Arc<dyn SyncListener>) -> Result<()> {
+        self.ensure_event_cache()?;
         self.sync_manager
             .start_persistent_sync(self.client().clone(), &self.runtime, listener)
     }
@@ -1171,6 +1197,7 @@ impl ParlotteClient {
     /// messages, edits, redactions, reactions, decryption retries, local
     /// echoes). Replaces any previously-active timeline.
     pub fn start_timeline(&self, room_id: &str, listener: Arc<dyn TimelineListener>) -> Result<()> {
+        self.ensure_event_cache()?;
         self.timeline_manager
             .start(self.client(), &self.runtime, room_id, listener)
     }
@@ -1907,6 +1934,36 @@ impl ParlotteClient {
                          (this requires re-authenticating with your password)."
                     ),
                 });
+            }
+
+            // Backfill keys for history we already hold. The backup download
+            // strategy fetches a key when an event *fails* to decrypt — but on
+            // a new device those failures happened right after login, before
+            // the key was entered and backups were enabled, and the SDK drops
+            // such requests ("backups are not enabled") without retrying. So
+            // fetch each encrypted room's keys now; the Timeline re-decrypts
+            // as they land. Best-effort: recovery itself already succeeded.
+            for room in client.joined_rooms() {
+                // `latest_*`: on a fresh device the cached state can still be
+                // `Unknown`, which would silently skip the room.
+                let encrypted = matches!(
+                    room.latest_encryption_state().await,
+                    Ok(matrix_sdk::EncryptionState::Encrypted)
+                );
+                if !encrypted {
+                    continue;
+                }
+                match client
+                    .encryption()
+                    .backups()
+                    .download_room_keys_for_room(room.room_id())
+                    .await
+                {
+                    Ok(()) => tracing::debug!(room = %room.room_id(), "downloaded backup keys"),
+                    Err(e) => {
+                        tracing::warn!(room = %room.room_id(), "backup key download failed: {e}")
+                    }
+                }
             }
             Ok(())
         })

@@ -61,8 +61,13 @@ impl SyncManager {
 
     /// Run a single sync request. Useful for tests and one-shot operations.
     pub async fn sync_once(client: &matrix_sdk::Client) -> Result<()> {
+        // Zero timeout: return immediately with whatever is new. The default
+        // (30s long-poll) made a relaunch with no fresh activity sit on
+        // "connecting" with an empty room list until the server gave up —
+        // login/restore await this call before showing anything. The
+        // persistent loop that follows does the long-polling.
         client
-            .sync_once(SyncSettings::default())
+            .sync_once(SyncSettings::default().timeout(Duration::ZERO))
             .await
             .map_err(|e| ParlotteError::Sync {
                 message: e.to_string(),

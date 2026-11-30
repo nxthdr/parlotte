@@ -805,7 +805,14 @@ extension RoomDetailView {
 // MARK: - Deterministic avatar color
 
 private func deterministicColor(for identifier: String) -> Color {
-    let hash = abs(identifier.hashValue)
+    // FNV-1a over the UTF-8 bytes. Not `hashValue`: Swift seeds that per
+    // process, so the "same" user got a different color on every launch and
+    // in every other client instance (and `abs(Int.min)` would trap).
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in identifier.utf8 {
+        hash ^= UInt64(byte)
+        hash = hash &* 0x0000_0100_0000_01b3
+    }
     let colors: [Color] = [
         Color(red: 0.40, green: 0.35, blue: 0.85),  // indigo
         Color(red: 0.65, green: 0.30, blue: 0.70),  // purple
@@ -816,7 +823,7 @@ private func deterministicColor(for identifier: String) -> Color {
         Color(red: 0.35, green: 0.70, blue: 0.45),  // green
         Color(red: 0.55, green: 0.40, blue: 0.75),  // violet
     ]
-    return colors[hash % colors.count]
+    return colors[Int(hash % UInt64(colors.count))]
 }
 
 private func localpart(from userId: String) -> String {
