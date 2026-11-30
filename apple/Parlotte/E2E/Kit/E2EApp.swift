@@ -105,13 +105,32 @@ public final class E2EApp: @unchecked Sendable {
         return client
     }
 
+    /// Run one IPC call; if the connection drops because the app died, say
+    /// so (with how it died and the log tail) instead of "connection lost".
+    private func ipc<T>(_ what: String, _ call: (DebugClient) async throws -> T) async throws -> T {
+        let client = try api()
+        do {
+            return try await call(client)
+        } catch let error as URLError {
+            // The socket can close a moment before the process is reaped.
+            for _ in 0..<20 where process?.isRunning == true {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let p = process, !p.isRunning else { throw error }
+            let how = p.terminationReason == .uncaughtSignal
+                ? "crashed (signal \(p.terminationStatus))"
+                : "exited (status \(p.terminationStatus))"
+            throw E2EError.notRunning("\(user.name): app \(how) during \(what):\n\(logTail(20))")
+        }
+    }
+
     /// Run a debug-IPC command; throws with the app's error on any non-2xx.
     @discardableResult
     public func cmd(_ op: String, _ args: [String: Any] = [:], timeout: Double? = nil) async throws -> [String: Any] {
         var body = args
         body["op"] = op
         if let timeout { body["timeout"] = timeout }
-        let (status, json) = try await api().post("/cmd", body: body)
+        let (status, json) = try await ipc(op) { try await $0.post("/cmd", body: body) }
         guard (200..<300).contains(status) else {
             throw E2EError.command("\(user.name): \(op) \(Self.describe(args)) → HTTP \(status): \(json["error"] ?? "?")")
         }
@@ -130,7 +149,7 @@ public final class E2EApp: @unchecked Sendable {
 
     /// One value from the state snapshot (`nil` for JSON null).
     public func state(_ path: String) async throws -> Any? {
-        let (status, json) = try await api().get("/state?path=\(path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? path)")
+        let (status, json) = try await ipc("state \(path)") { try await $0.get("/state?path=\(path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? path)") }
         guard status == 200 else {
             throw E2EError.state("\(user.name): \(path) → HTTP \(status): \(json["error"] ?? "?")")
         }
@@ -148,7 +167,7 @@ public final class E2EApp: @unchecked Sendable {
     public func wait(_ path: String, _ op: String = "exists", _ value: Any? = nil, timeout: Double = 15) async throws {
         var body: [String: Any] = ["path": path, "op": op, "timeout": timeout]
         if let value { body["value"] = value }
-        let (status, json) = try await api().post("/wait", body: body)
+        let (status, json) = try await ipc("wait \(path)") { try await $0.post("/wait", body: body) }
         guard status == 200 else {
             let last = json["value"].map { Self.describe($0) } ?? "?"
             let appErr = (json["appError"] as? String).map { " (app error: \($0))" } ?? ""
@@ -163,7 +182,7 @@ public final class E2EApp: @unchecked Sendable {
 
     /// PNG bytes of the app window.
     public func screenshot(scale: Double = 1) async throws -> [UInt8] {
-        let (status, _, data) = try await api().getData("/screenshot?scale=\(scale)")
+        let (status, _, data) = try await ipc("screenshot") { try await $0.getData("/screenshot?scale=\(scale)") }
         guard status == 200 else { throw E2EError.state("\(user.name): screenshot → HTTP \(status)") }
         return data
     }

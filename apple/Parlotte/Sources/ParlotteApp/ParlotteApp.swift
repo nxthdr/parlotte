@@ -137,27 +137,34 @@ private struct HeadlessWindowConfigurator: NSViewRepresentable {
             // Hide immediately so nothing flashes on screen...
             window.alphaValue = 0
             window.ignoresMouseEvents = true
-            // ...but defer the styleMask swap: this callback runs inside a
-            // layout pass, and replacing the title-bar views mid-layout freed
-            // objects AppKit was still walking (intermittent SIGSEGV in
-            // -[NSView _layoutSubtreeWithOldSize:]).
+            // Park it on the next turn of the run loop: this callback runs
+            // inside a layout pass.
             DispatchQueue.main.async { Self.park(window) }
         }
 
         private static func park(_ window: NSWindow) {
-            window.ignoresMouseEvents = true
             window.hasShadow = false
             // Park it off every screen: SwiftUI `.onHover` tracking still fires
             // for a transparent click-through window, so whatever sat under the
-            // developer's cursor showed hover chrome in screenshots. AppKit
-            // keeps titled windows partly on-screen, so drop the title bar
-            // (already hidden — content layout is unchanged) to allow it.
-            let size = window.frame.size
-            window.styleMask = [.borderless, .resizable]
-            window.setContentSize(size)
-            let farLeft = NSScreen.screens.map(\.frame.minX).min() ?? 0
-            window.setFrameOrigin(NSPoint(x: farLeft - window.frame.width - 1000, y: 0))
+            // developer's cursor showed hover chrome in screenshots.
+            //
+            // Never change the styleMask here (e.g. to .borderless to escape
+            // AppKit's keep-titled-windows-on-screen clamp): that tears down
+            // the title-bar views SwiftUI's toolbar lives in, and a later
+            // layout pass (opening a room changes the toolbar) walked the freed
+            // views — SIGSEGV in -[NSView _layoutSubtreeWithOldSize:], seen
+            // intermittently locally and twice in one CI run. So the clamp
+            // wins: an invisible ~40x32 pt corner stays in the bottom-left of
+            // the screen, which is as far out of the cursor's way as it gets.
             window.orderBack(nil)
+            let farLeft = NSScreen.screens.map(\.frame.minX).min() ?? 0
+            let bottom = NSScreen.screens.map(\.frame.minY).min() ?? 0
+            window.setFrameOrigin(NSPoint(x: farLeft - window.frame.width - 1000, y: bottom - window.frame.height - 1000))
+            if ProcessInfo.processInfo.environment["PARLOTTE_LOG_WINDOW"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    FileHandle.standardError.write(Data("headless window frame: \(window.frame)\n".utf8))
+                }
+            }
         }
     }
 

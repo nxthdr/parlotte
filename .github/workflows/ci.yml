@@ -87,6 +87,12 @@ jobs:
         working-directory: apple/Parlotte
         run: swift run E2ERunner
 
+      - name: Collect crash reports
+        if: failure()
+        run: |
+          mkdir -p target/e2e/crash-reports
+          cp ~/Library/Logs/DiagnosticReports/Parlotte* target/e2e/crash-reports/ 2>/dev/null || true
+
       - name: Upload e2e failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
