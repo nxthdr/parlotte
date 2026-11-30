@@ -2617,218 +2617,197 @@ impl Drop for ParlotteClient {
 mod tests {
     use super::*;
 
-    // -- Tests for our input validation and error mapping --
+    // -- Input validation and error mapping, table-driven --
+    //
+    // Every public method must reject bad input with the right ParlotteError
+    // variant and a useful message, without a network round trip. Each table
+    // row is one method; adding a method means adding a row.
 
-    #[test]
-    fn client_creation_with_no_store() {
-        // Our code should build a client successfully when given a valid URL
-        // and no store path (in-memory mode).
-        let client = ParlotteClient::new("http://localhost:1234", None);
-        assert!(client.is_ok());
+    type Op = Box<dyn Fn(&ParlotteClient, &str) -> Result<()>>;
+
+    fn op<T: 'static>(f: impl Fn(&ParlotteClient, &str) -> Result<T> + 'static) -> Op {
+        Box::new(move |c, arg| f(c, arg).map(drop))
+    }
+
+    fn client() -> ParlotteClient {
+        ParlotteClient::new("http://localhost:1234", None).unwrap()
+    }
+
+    /// Run every `(name, op)` with `arg`; collect every mismatch so one run
+    /// reports all failing methods, not just the first.
+    fn check_all(
+        cases: Vec<(&str, Op)>,
+        arg: &str,
+        variant: fn(&ParlotteError) -> bool,
+        needle: &str,
+    ) {
+        let client = client();
+        let failures: Vec<String> = cases
+            .iter()
+            .filter_map(|(name, op)| match op(&client, arg) {
+                Ok(()) => Some(format!("{name}: succeeded")),
+                Err(e) if !variant(&e) => Some(format!("{name}: wrong variant: {e}")),
+                Err(e) if !e.to_string().contains(needle) => {
+                    Some(format!("{name}: message lacks {needle:?}: {e}"))
+                }
+                Err(_) => None,
+            })
+            .collect();
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    fn is_room(e: &ParlotteError) -> bool {
+        matches!(e, ParlotteError::Room { .. })
+    }
+
+    const EVENT: &str = "$event:example.com";
+    const USER: &str = "@alice:example.com";
+
+    /// Room-scoped methods, parameterised on the room ID.
+    fn room_ops() -> Vec<(&'static str, Op)> {
+        vec![
+            ("send_message", op(|c, r| c.send_message(r, "hi"))),
+            ("messages", op(|c, r| c.messages(r, 50, None))),
+            ("send_reply", op(|c, r| c.send_reply(r, EVENT, "re"))),
+            ("leave_room", op(|c, r| c.leave_room(r))),
+            ("set_room_name", op(|c, r| c.set_room_name(r, "N"))),
+            ("set_room_topic", op(|c, r| c.set_room_topic(r, "T"))),
+            ("room_members", op(|c, r| c.room_members(r))),
+            (
+                "send_read_receipt",
+                op(|c, r| c.send_read_receipt(r, EVENT)),
+            ),
+            (
+                "send_typing_notice",
+                op(|c, r| c.send_typing_notice(r, true)),
+            ),
+            (
+                "send_attachment",
+                op(|c, r| c.send_attachment(r, "f.png", "image/png", vec![1], None, None)),
+            ),
+            ("edit_message", op(|c, r| c.edit_message(r, EVENT, "new"))),
+            ("redact_message", op(|c, r| c.redact_message(r, EVENT))),
+            ("send_reaction", op(|c, r| c.send_reaction(r, EVENT, "👍"))),
+            ("redact_reaction", op(|c, r| c.redact_reaction(r, EVENT))),
+            ("invite_user", op(|c, r| c.invite_user(r, USER))),
+            (
+                "set_user_power_level",
+                op(|c, r| c.set_user_power_level(r, USER, 50)),
+            ),
+            ("kick_user", op(|c, r| c.kick_user(r, USER, None))),
+            ("ban_user", op(|c, r| c.ban_user(r, USER, None))),
+            ("unban_user", op(|c, r| c.unban_user(r, USER, None))),
+        ]
     }
 
     #[test]
-    fn client_creation_with_invalid_url() {
-        // Our code maps SDK builder errors into ParlotteError::Network
-        let result = ParlotteClient::new("not-a-valid-url", None);
-        match result {
-            Err(ParlotteError::Network { .. }) => {} // expected
-            Err(other) => panic!("expected Network error, got: {other}"),
-            Ok(_) => panic!("expected error for invalid URL"),
-        }
+    fn room_methods_reject_malformed_room_id() {
+        let mut ops = room_ops();
+        // join_room is excluded from the "not found" table (joining an
+        // unknown room is a server call), but must still validate.
+        ops.push(("join_room", op(|c, r| c.join_room(r))));
+        check_all(ops, "not-a-room-id", is_room, "invalid room ID");
     }
 
     #[test]
-    fn send_message_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_message("not-a-room-id", "hello");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("invalid room ID"));
+    fn room_methods_reject_unknown_room() {
+        check_all(room_ops(), "!nonexistent:example.com", is_room, "not found");
     }
 
     #[test]
-    fn messages_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.messages("not-a-room-id", 50, None);
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
+    fn user_methods_reject_malformed_user_id() {
+        const ROOM: &str = "!room:example.com";
+        let room_scoped: Vec<(&str, Op)> = vec![
+            ("invite_user", op(|c, u| c.invite_user(ROOM, u))),
+            (
+                "set_user_power_level",
+                op(|c, u| c.set_user_power_level(ROOM, u, 50)),
+            ),
+            (
+                "kick_user",
+                op(|c, u| c.kick_user(ROOM, u, Some("spam".into()))),
+            ),
+            ("ban_user", op(|c, u| c.ban_user(ROOM, u, None))),
+            ("unban_user", op(|c, u| c.unban_user(ROOM, u, None))),
+            ("create_dm", op(|c, u| c.create_dm(u))),
+        ];
+        check_all(room_scoped, "not-a-user", is_room, "invalid user ID");
+
+        // Account-data methods report as Unknown (no room involved).
+        let account: Vec<(&str, Op)> = vec![
+            ("ignore_user", op(|c, u| c.ignore_user(u))),
+            ("unignore_user", op(|c, u| c.unignore_user(u))),
+        ];
+        check_all(
+            account,
+            "not-a-user",
+            |e| matches!(e, ParlotteError::Unknown { .. }),
+            "invalid user ID",
+        );
     }
 
     #[test]
-    fn messages_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.messages("!nonexistent:example.com", 50, None);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
+    fn other_inputs_are_validated() {
+        let room: Vec<(&str, Op)> = vec![
+            (
+                "send_attachment mime",
+                op(|c, m| c.send_attachment("!room:example.com", "f", m, vec![1], None, None)),
+            ),
+            ("set_avatar mime", op(|c, m| c.set_avatar(m, vec![1]))),
+        ];
+        check_all(room, "not a mime", |_| true, "invalid MIME type");
+
+        // The event ID is validated before the room lookup, so this fails on
+        // the event ID even though the room is also unknown.
+        let event: Vec<(&str, Op)> = vec![(
+            "send_reaction event",
+            op(|c, e| c.send_reaction("!room:example.com", e, "👍")),
+        )];
+        check_all(event, "bad-event", |_| true, "invalid event ID");
+
+        let mxc: Vec<(&str, Op)> = vec![("download_media", op(|c, u| c.download_media(u)))];
+        check_all(mxc, "not-a-valid-mxc-uri", is_room, "");
     }
 
     #[test]
-    fn send_message_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        // Valid format but room doesn't exist in client state
-        let result = client.send_message("!nonexistent:example.com", "hello");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
+    fn auth_inputs_are_validated() {
+        let is_auth: fn(&ParlotteError) -> bool = |e| matches!(e, ParlotteError::Auth { .. });
+        let cases: Vec<(&str, Op)> = vec![
+            ("login_sso_callback url", op(|c, u| c.login_sso_callback(u))),
+            (
+                "login_sso_callback token",
+                op(|c, _| c.login_sso_callback("http://localhost:9999/callback?notoken=here")),
+            ),
+            (
+                "restore_session user",
+                op(|c, u| {
+                    c.restore_session(MatrixSessionData {
+                        user_id: u.into(),
+                        device_id: "SOMEDEVICE".into(),
+                        access_token: "some_token".into(),
+                    })
+                }),
+            ),
+        ];
+        check_all(cases, "not-a-url-or-user", is_auth, "");
     }
 
     #[test]
-    fn send_reply_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_reply("not-a-room-id", "$event:example.com", "reply");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("invalid room ID"));
+    fn client_creation_maps_errors() {
+        assert!(ParlotteClient::new("http://localhost:1234", None).is_ok());
+        assert!(matches!(
+            ParlotteClient::new("not-a-valid-url", None),
+            Err(ParlotteError::Network { .. })
+        ));
     }
 
     #[test]
-    fn send_reply_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_reply("!nonexistent:example.com", "$event:example.com", "reply");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn invite_user_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.invite_user("bad-room", "@alice:example.com");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn invite_user_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.invite_user("!room:example.com", "not-a-user-id");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("invalid user ID"));
-    }
-
-    #[test]
-    fn join_room_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.join_room("garbage");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn leave_room_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.leave_room("garbage");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn leave_room_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.leave_room("!nonexistent:example.com");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn set_room_name_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_room_name("garbage", "New Name");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn set_room_name_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_room_name("!nonexistent:example.com", "New Name");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn set_room_topic_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_room_topic("garbage", "New topic");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn set_room_topic_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_room_topic("!nonexistent:example.com", "Topic");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn room_members_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.room_members("garbage");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn set_user_power_level_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_user_power_level("garbage", "@a:x.com", 50);
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn set_user_power_level_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_user_power_level("!room:example.com", "not-a-user", 50);
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("invalid user ID"));
-    }
-
-    #[test]
-    fn kick_user_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.kick_user("garbage", "@a:x.com", None);
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn kick_user_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.kick_user("!room:example.com", "nope", Some("spam".into()));
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("invalid user ID"));
-    }
-
-    #[test]
-    fn ban_user_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.ban_user("garbage", "@a:x.com", None);
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn unban_user_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.unban_user("!room:example.com", "nope", None);
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("invalid user ID"));
+    fn fresh_client_is_empty() {
+        let client = client();
+        assert!(client.rooms().unwrap().is_empty());
+        assert!(client.ignored_users().unwrap().is_empty());
+        assert!(client.session().is_none());
+        assert!(!client.is_syncing());
     }
 
     fn make_message(event_id: &str, sender: &str, body: &str) -> MessageInfo {
@@ -2913,289 +2892,6 @@ mod tests {
         apply_edits(&mut messages, edits);
         assert_eq!(messages[0].body, "legit edit");
         assert!(messages[0].is_edited);
-    }
-
-    #[test]
-    fn create_dm_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.create_dm("not-a-user");
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("invalid user ID"));
-    }
-
-    #[test]
-    fn ignore_user_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.ignore_user("not-a-user");
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Unknown { .. }));
-        assert!(err.to_string().contains("invalid user ID"));
-    }
-
-    #[test]
-    fn unignore_user_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.unignore_user("nope");
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Unknown { .. }));
-        assert!(err.to_string().contains("invalid user ID"));
-    }
-
-    #[test]
-    fn ignored_users_empty_before_login() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.ignored_users().unwrap();
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn room_members_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.room_members("!nonexistent:example.com");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn send_read_receipt_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_read_receipt("garbage", "$event:example.com");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn send_read_receipt_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_read_receipt("!room:example.com", "$event:example.com");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn send_typing_notice_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_typing_notice("not-a-room-id", true);
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn send_typing_notice_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_typing_notice("!nonexistent:example.com", true);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn send_attachment_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_attachment(
-            "garbage",
-            "file.png",
-            "image/png",
-            vec![1, 2, 3],
-            Some(10),
-            Some(10),
-        );
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn send_attachment_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_attachment(
-            "!nonexistent:example.com",
-            "file.png",
-            "image/png",
-            vec![1, 2, 3],
-            None,
-            None,
-        );
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, ParlotteError::Room { .. }));
-        assert!(err.to_string().contains("not found"));
-    }
-
-    #[test]
-    fn send_attachment_rejects_invalid_mime() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_attachment(
-            "!room:example.com",
-            "file.png",
-            "not a valid mime type",
-            vec![1, 2, 3],
-            None,
-            None,
-        );
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("invalid MIME type"));
-    }
-
-    #[test]
-    fn download_media_rejects_invalid_mxc_uri() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.download_media("not-a-valid-mxc-uri");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn edit_message_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.edit_message("garbage", "$event:example.com", "new body");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn edit_message_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.edit_message("!room:example.com", "$event:example.com", "new body");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not found"));
-    }
-
-    #[test]
-    fn redact_message_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.redact_message("garbage", "$event:example.com");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn redact_message_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.redact_message("!room:example.com", "$event:example.com");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not found"));
-    }
-
-    #[test]
-    fn sso_login_url_rejects_invalid_redirect() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        // This will fail because the server isn't reachable, not because of validation
-        let result = client.sso_login_url("http://localhost:9999/callback", None);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn login_sso_callback_rejects_invalid_url() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.login_sso_callback("not-a-url");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Auth { .. }));
-    }
-
-    #[test]
-    fn login_sso_callback_rejects_missing_token() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.login_sso_callback("http://localhost:9999/callback?notoken=here");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Auth { .. }));
-    }
-
-    #[test]
-    fn rooms_returns_empty_before_sync() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let rooms = client.rooms().unwrap();
-        assert!(rooms.is_empty());
-    }
-
-    #[test]
-    fn is_syncing_returns_false_initially() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        assert!(!client.is_syncing());
-    }
-
-    #[test]
-    fn session_returns_none_before_login() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        assert!(client.session().is_none());
-    }
-
-    #[test]
-    fn restore_session_rejects_invalid_user_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let data = MatrixSessionData {
-            user_id: "not-a-valid-user-id".into(),
-            device_id: "SOMEDEVICE".into(),
-            access_token: "some_token".into(),
-        };
-        let result = client.restore_session(data);
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Auth { .. }));
-    }
-
-    #[test]
-    fn send_reaction_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_reaction("bad-room", "$event:example.com", "👍");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn send_reaction_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.send_reaction("!room:example.com", "$event:example.com", "👍");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not found"));
-    }
-
-    #[test]
-    fn send_reaction_rejects_invalid_event_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        // A syntactically valid room ID with a bad event ID must fail
-        // specifically on the event ID — input is validated before the room
-        // lookup, so this no longer passes merely because the room is absent.
-        let result = client.send_reaction("!room:example.com", "bad-event", "👍");
-        let err_msg = result.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("invalid event ID"),
-            "expected invalid event ID error, got: {err_msg}"
-        );
-    }
-
-    #[test]
-    fn redact_reaction_rejects_invalid_room_id() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.redact_reaction("bad-room", "$reaction:example.com");
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParlotteError::Room { .. }));
-    }
-
-    #[test]
-    fn redact_reaction_rejects_nonexistent_room() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.redact_reaction("!room:example.com", "$reaction:example.com");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not found"));
-    }
-
-    #[test]
-    fn set_avatar_rejects_invalid_mime() {
-        let client = ParlotteClient::new("http://localhost:1234", None).unwrap();
-        let result = client.set_avatar("not a valid mime", vec![1, 2, 3]);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("invalid MIME type"));
     }
 
     // Note: SQLite store path testing is covered in integration tests because

@@ -173,7 +173,7 @@ setup is documented at the top of `scripts/upload.sh`.
 
 When adding a new feature:
 1. Write the implementation in `parlotte-core`
-2. Add unit tests for validation and error paths
+2. Add unit tests for validation and error paths (a row in the tables in `client.rs` tests: `room_ops`, `user_methods_reject_malformed_user_id`, …)
 3. Add UniFFI annotations in `parlotte-ffi`
 4. Expose it as a debug-IPC command (`DebugCommands.swift`) and add an e2e scenario for the happy path (`apple/Parlotte/E2E/Tests`)
 5. Add a Rust integration test only for core behaviour the scenario can't observe

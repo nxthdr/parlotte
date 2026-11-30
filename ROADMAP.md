@@ -145,7 +145,7 @@
   - [x] "Unable to decrypt" never healed: the event cache was subscribed before login, so the SDK's redecryptor (late room keys, backup keys) exited at startup — now subscribed after authentication
   - [x] Ignoring a user blanked the whole open conversation (SDK resets the timeline) — core now back-paginates after a reset that leaves it empty
 - [x] Slimmed the suites the e2e scenarios supersede: 23 forwarding-only Swift tests (plus 88 lines of dead mock hooks), 17 duplicate Rust integration tests, 21 FFI field-copy tests — a moderation scenario was added first so nothing lost coverage
-- [ ] Table-driven consolidation of the ~50 core input-validation unit tests
+- [x] Table-driven input-validation tests in `parlotte-core` (~50 near-identical tests → 7; every room method now checked for both malformed and unknown room IDs, one run reports every failing method)
 - [x] CI: FFI unit tests, Synapse integration job (Docker), and the e2e suite on macOS against a native Synapse (`scripts/synapse-native.sh`), with failure artifacts uploaded
 - [x] Synapse pinned (`v1.166.0`, Renovate-bumped) instead of a locally-stale `latest`
 - [x] Bug found by running against current Synapse: the login screen's login-methods probe could finish after login and replace the authenticated client with an unauthenticated one (sync went silent, every action failed "no access token") — stale probe results are now discarded
