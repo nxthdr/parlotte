@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+#
+# pctl — launch and drive Parlotte instances through the debug IPC.
+#
+# Built for fast, scriptable (and AI-driven) end-to-end checks of the real app:
+# SwiftUI → AppState → MatrixClient → FFI → Rust core → homeserver.
+#
+#   pctl build                          swift build the debug app
+#   pctl launch <profile> [--fresh] [--visible] [--debug]
+#                                       start an instance (headless by default)
+#   pctl stop <profile|all>             quit instance(s)
+#   pctl ps                             list running instances
+#   pctl register <user> [password]     create a user on the local Synapse
+#   pctl login <profile> <user> [password]
+#                                       password-login against the local Synapse
+#   pctl state <profile> [path]         full JSON snapshot, or one value by path
+#   pctl cmd <profile> <op> [key=value ...]
+#                                       run a command (pctl ops <profile> lists them)
+#   pctl wait <profile> <path> [op] [value] [--timeout N]
+#                                       block until the predicate holds
+#   pctl shot <profile> [out.png] [--scale N]
+#                                       screenshot the app window (PNG path printed)
+#   pctl ops <profile>                  list available commands
+#   pctl log <profile> [lines]          tail the instance's log
+#
+# Paths:     messages.-1.body  rooms.*.displayName  messages.#  recovery.state
+# Operators: eq ne contains not_contains gt gte lt lte exists missing
+#            (default: "eq" when a value is given, "exists" otherwise)
+# Values in key=value / wait are JSON when they parse (42, true, null), else strings.
+#
+# Examples:
+#   pctl launch alice --fresh && pctl login alice alice
+#   pctl cmd alice create_room name=General
+#   pctl cmd alice send_message room=General body="hello"
+#   pctl wait bob messages.-1.body eq hello --timeout 15
+#   pctl cmd bob react room=General match=hello key=👍
+#   pctl shot bob
+#
+# Instances listen on 127.0.0.1 (alice 9901, bob 9902, carol 9903, others
+# hashed into 9910–9989). Per-instance state (token, pid, log, screenshots)
+# lives in target/pctl/.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_DIR="$ROOT/apple/Parlotte"
+BIN="$APP_DIR/.build/debug/Parlotte"
+RUN_DIR="$ROOT/target/pctl"
+HOMESERVER="${PARLOTTE_HOMESERVER:-http://localhost:8008}"
+DEFAULT_PASSWORD="password123"
+
+mkdir -p "$RUN_DIR"
+
+die() { echo "pctl: $*" >&2; exit 1; }
+need_profile() { [[ -n "${1:-}" ]] || die "missing <profile>"; }
+
+port_for() {
+    case "$1" in
+        alice) echo 9901 ;;
+        bob)   echo 9902 ;;
+        carol) echo 9903 ;;
+        *)     echo $(( 9910 + $(printf %s "$1" | cksum | cut -d' ' -f1) % 80 )) ;;
+    esac
+}
+
+is_running() {
+    local pidfile="$RUN_DIR/$1.pid"
+    [[ -f "$pidfile" ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null
+}
+
+# curl wrapper: authenticated request to an instance. Prints the body; exits
+# non-zero (body on stderr) when the HTTP status isn't 2xx.
+api() {
+    local profile="$1" method="$2" path="$3" data="${4:-}" max_time="${5:-60}"
+    is_running "$profile" || die "$profile is not running (pctl launch $profile)"
+    local port token out status
+    port="$(port_for "$profile")"
+    token="$(cat "$RUN_DIR/$profile.token")"
+    out="$(mktemp)"
+    local args=(-s -o "$out" -w '%{http_code}' --max-time "$max_time"
+                -H "Authorization: Bearer $token" -X "$method")
+    [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' --data-binary "$data")
+    status="$(curl "${args[@]}" "http://127.0.0.1:$port$path")" || { rm -f "$out"; die "request to $profile failed (is it still running? pctl log $profile)"; }
+    if [[ "$status" =~ ^2 ]]; then
+        cat "$out"; rm -f "$out"
+    else
+        cat "$out" >&2; echo >&2; rm -f "$out"; exit 1
+    fi
+}
+
+# "k=v" pairs → JSON object (values typed as JSON when they parse).
+kv_json() {
+    local json='{}' pair k v
+    for pair in "$@"; do
+        [[ "$pair" == *=* ]] || die "expected key=value, got: $pair"
+        k="${pair%%=*}"; v="${pair#*=}"
+        json="$(jq -c --arg k "$k" --arg v "$v" '. + {($k): ($v | try fromjson catch $v)}' <<<"$json")"
+    done
+    echo "$json"
+}
+
+cmd_build() {
+    (cd "$APP_DIR" && swift build --product Parlotte 2>&1 | grep -E "error:|warning: unre|Compiling|Build" | grep -v '^\[' || true)
+    [[ -x "$BIN" ]] || die "build failed"
+}
+
+cmd_launch() {
+    local profile="${1:-}"; need_profile "$profile"; shift
+    local flags=() headless=1 port token
+    for arg in "$@"; do
+        case "$arg" in
+            --fresh)   flags+=(--reset-profile) ;;
+            --visible) headless=0 ;;
+            --debug)   flags+=(--debug) ;;
+            *) die "unknown launch flag: $arg" ;;
+        esac
+    done
+    [[ "$headless" == 1 ]] && flags+=(--headless)
+    [[ -x "$BIN" ]] || die "app not built (pctl build)"
+    is_running "$profile" && die "$profile already running (pid $(cat "$RUN_DIR/$profile.pid"))"
+
+    port="$(port_for "$profile")"
+    token="$(openssl rand -hex 24)"
+    echo "$token" > "$RUN_DIR/$profile.token"
+    chmod 600 "$RUN_DIR/$profile.token"
+
+    PARLOTTE_INSECURE_TEST_SECRETS=1 PARLOTTE_DEBUG_TOKEN="$token" nohup "$BIN" --profile "$profile" --debug-ipc-port "$port" ${flags[@]+"${flags[@]}"} \
+        > "$RUN_DIR/$profile.log" 2>&1 &
+    echo $! > "$RUN_DIR/$profile.pid"
+
+    for _ in $(seq 1 100); do
+        if curl -s -o /dev/null --max-time 1 -H "Authorization: Bearer $token" "http://127.0.0.1:$port/state"; then
+            echo "$profile running (pid $(cat "$RUN_DIR/$profile.pid"), port $port)"
+            return
+        fi
+        is_running "$profile" || { tail -20 "$RUN_DIR/$profile.log" >&2; die "$profile exited during launch"; }
+        sleep 0.1
+    done
+    die "$profile didn't answer on port $port within 10s (pctl log $profile)"
+}
+
+cmd_stop() {
+    local target="${1:-}"; need_profile "$target"
+    local profiles=("$target")
+    if [[ "$target" == "all" ]]; then
+        profiles=()
+        for f in "$RUN_DIR"/*.pid; do [[ -e "$f" ]] && profiles+=("$(basename "$f" .pid)"); done
+    fi
+    for p in "${profiles[@]+"${profiles[@]}"}"; do
+        if is_running "$p"; then
+            local pid; pid="$(cat "$RUN_DIR/$p.pid")"
+            kill "$pid" 2>/dev/null || true
+            for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+            kill -9 "$pid" 2>/dev/null || true
+            echo "$p stopped"
+        fi
+        rm -f "$RUN_DIR/$p.pid"
+    done
+}
+
+cmd_ps() {
+    for f in "$RUN_DIR"/*.pid; do
+        [[ -e "$f" ]] || continue
+        local p; p="$(basename "$f" .pid)"
+        if is_running "$p"; then echo "$p  pid $(cat "$f")  port $(port_for "$p")"; else rm -f "$f"; fi
+    done
+}
+
+cmd_register() {
+    local user="${1:-}" pass="${2:-$DEFAULT_PASSWORD}"
+    [[ -n "$user" ]] || die "missing <user>"
+    local body
+    body="$(jq -nc --arg u "$user" --arg p "$pass" '{username:$u, password:$p, auth:{type:"m.login.dummy"}}')"
+    local resp; resp="$(curl -s --max-time 10 -X POST -H 'Content-Type: application/json' \
+        --data-binary "$body" "$HOMESERVER/_matrix/client/v3/register")" || die "Synapse unreachable at $HOMESERVER (make synapse)"
+    if jq -e '.user_id' >/dev/null <<<"$resp"; then
+        jq -r '.user_id' <<<"$resp"
+    elif jq -e '.errcode == "M_USER_IN_USE"' >/dev/null <<<"$resp"; then
+        echo "@$user:$(sed -E 's#^https?://##; s#[:/].*##' <<<"$HOMESERVER") (already exists)"
+    else
+        die "registration failed: $resp"
+    fi
+}
+
+cmd_login() {
+    local profile="${1:-}" user="${2:-}" pass="${3:-$DEFAULT_PASSWORD}"
+    need_profile "$profile"; [[ -n "$user" ]] || die "missing <user>"
+    api "$profile" POST /cmd "$(kv_json op=login "username=$user" "password=$pass" "homeserver=$HOMESERVER")"
+    echo
+}
+
+cmd_state() {
+    local profile="${1:-}"; need_profile "$profile"
+    if [[ -n "${2:-}" ]]; then
+        api "$profile" GET "/state?path=$(jq -rn --arg p "$2" '$p|@uri')" | jq -c '.value'
+    else
+        api "$profile" GET /state | jq .
+    fi
+}
+
+cmd_cmd() {
+    local profile="${1:-}" op="${2:-}"; need_profile "$profile"
+    [[ -n "$op" ]] || die "missing <op> (pctl ops $profile)"
+    shift 2
+    local timeout=60 pair
+    for pair in "$@"; do [[ "$pair" == timeout=* ]] && timeout=$(( ${pair#timeout=} + 30 )); done
+    api "$profile" POST /cmd "$(kv_json "op=$op" "$@")" "$timeout"
+    echo
+}
+
+cmd_wait() {
+    local profile="${1:-}" path="${2:-}"; need_profile "$profile"
+    [[ -n "$path" ]] || die "missing <path>"
+    shift 2
+    local timeout=10 pos=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --timeout) timeout="$2"; shift 2 ;;
+            *) pos+=("$1"); shift ;;
+        esac
+    done
+    local op value body
+    case "${#pos[@]}" in
+        0) op=exists ;;
+        1) op=eq; value="${pos[0]}"
+           # A lone operator that takes no value: `pctl wait p path exists`
+           [[ "$value" == exists || "$value" == missing ]] && { op="$value"; unset value; } ;;
+        *) op="${pos[0]}"; value="${pos[1]}" ;;
+    esac
+    if [[ -n "${value+x}" ]]; then
+        body="$(jq -nc --arg p "$path" --arg o "$op" --arg v "$value" --argjson t "$timeout" \
+            '{path:$p, op:$o, value:($v | try fromjson catch $v), timeout:$t}')"
+    else
+        body="$(jq -nc --arg p "$path" --arg o "$op" --argjson t "$timeout" '{path:$p, op:$o, timeout:$t}')"
+    fi
+    api "$profile" POST /wait "$body" "$(( ${timeout%.*} + 10 ))"
+    echo
+}
+
+cmd_shot() {
+    local profile="${1:-}"; need_profile "$profile"; shift
+    local out="" scale=1
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --scale) scale="$2"; shift 2 ;;
+            *) out="$1"; shift ;;
+        esac
+    done
+    [[ -n "$out" ]] || out="$RUN_DIR/$profile-$(date +%H%M%S).png"
+    api "$profile" GET "/screenshot?scale=$scale" > "$out"
+    echo "$out"
+}
+
+cmd_ops() {
+    local profile="${1:-}"; need_profile "$profile"
+    api "$profile" GET /help | jq -r '.ops[] | "\(.op)\t\(.args)\t\(.help)"' | column -t -s $'\t'
+}
+
+cmd_log() {
+    local profile="${1:-}"; need_profile "$profile"
+    tail -n "${2:-40}" "$RUN_DIR/$profile.log"
+}
+
+command -v jq >/dev/null || die "jq is required (brew install jq)"
+
+sub="${1:-help}"; shift || true
+case "$sub" in
+    build)    cmd_build "$@" ;;
+    launch)   cmd_launch "$@" ;;
+    stop)     cmd_stop "$@" ;;
+    ps)       cmd_ps ;;
+    register) cmd_register "$@" ;;
+    login)    cmd_login "$@" ;;
+    state)    cmd_state "$@" ;;
+    cmd)      cmd_cmd "$@" ;;
+    wait)     cmd_wait "$@" ;;
+    shot)     cmd_shot "$@" ;;
+    ops)      cmd_ops "$@" ;;
+    log)      cmd_log "$@" ;;
+    help|-h|--help) sed -n '3,40p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown subcommand: $sub (pctl help)" ;;
+esac

@@ -248,10 +248,21 @@ public final class AppState {
         isDetectingLoginMethods = true
         errorMessage = nil
 
+        let requestedURL = homeserverURL
         do {
             let storePath = storePath()
             let client = try clientFactory(homeserverURL, storePath)
             let methods = try await client.loginMethods()
+            // The probe is slow (network) and runs as soon as the login screen
+            // appears. If the user logged in meanwhile — or is mid-login, or
+            // switched homeserver — this result is stale. Assigning it used to
+            // replace the *authenticated* client with this unauthenticated
+            // one: sync went silent and every action failed with "no access
+            // token" (reliably hit by fast/autofilled logins).
+            guard !isLoggedIn, !isLoading, homeserverURL == requestedURL else {
+                isDetectingLoginMethods = false
+                return
+            }
             supportsPassword = methods.supportsPassword
             supportsSso = methods.supportsSso
             supportsOidc = methods.supportsOidc
@@ -791,12 +802,16 @@ public final class AppState {
         }
     }
 
-    public func createRoom(name: String, isPublic: Bool) async {
-        guard let client else { return }
+    /// Create a room. Returns its ID, or nil on failure (error surfaced via
+    /// `errorMessage`). The room appears in `rooms` on the next sync tick.
+    @discardableResult
+    public func createRoom(name: String, isPublic: Bool) async -> String? {
+        guard let client else { return nil }
         do {
-            _ = try await client.createRoom(name: name, isPublic: isPublic)
+            return try await client.createRoom(name: name, isPublic: isPublic)
         } catch {
             errorMessage = error.displayMessage
+            return nil
         }
     }
 
@@ -1442,6 +1457,15 @@ public final class AppState {
         errorMessage = softLogout
             ? "Your session expired. Please sign in again."
             : "Your session was invalidated by the server. Please sign in again."
+    }
+
+    /// Wipe everything this profile persisted locally (saved session, OIDC
+    /// session, keychain tokens, SDK store) without contacting the server.
+    /// Used by the debug `--reset-profile` flag so test runs start clean.
+    public func resetLocalData() {
+        clearSavedOidcSession()
+        clearSavedSession()
+        clearStore()
     }
 
     func clearStore() {

@@ -1,10 +1,12 @@
-/// Integration tests for parlotte-core.
-/// These tests require a running Synapse server (see docker-compose.yml).
-///
-/// Run with: cargo test -p parlotte-integration
-///
-/// The tests use the Synapse registration API to create fresh users for each
-/// test, so they are fully isolated and can run in parallel.
+//! Integration tests for parlotte-core against a real Synapse (see
+//! docker-compose.yml). Run with: `cargo test -p parlotte-integration`.
+//!
+//! Scope: core behaviour no app-level scenario reaches (sync-loop lifecycle,
+//! store persistence, edit-spoof rejection, pagination, error mapping...).
+//! User-facing flows are covered end-to-end through the real app by the
+//! scenario suite (`make e2e`, apple/Parlotte/E2E) — don't duplicate them here.
+//!
+//! Each test registers fresh users, so tests are isolated.
 
 #[cfg(test)]
 mod tests {
@@ -99,20 +101,6 @@ mod tests {
 
     // -- Test: Login with valid credentials --
 
-    #[test]
-    fn login_with_valid_credentials() {
-        require_synapse();
-        let (client, user_id) = register_and_login("login_valid");
-
-        // Verify session info
-        assert!(user_id.starts_with('@'));
-        assert!(user_id.contains(":parlotte.test"));
-
-        // Rooms should be empty for a fresh user
-        let rooms = client.rooms().unwrap();
-        assert!(rooms.is_empty());
-    }
-
     // -- Test: Login with invalid credentials --
 
     #[test]
@@ -133,228 +121,15 @@ mod tests {
 
     // -- Test: Create room and list rooms --
 
-    #[test]
-    fn create_room_and_list() {
-        require_synapse();
-        let (client, _) = register_and_login("create_room");
-
-        // Create a room
-        let room_id = client.create_room("Test Room", false).unwrap();
-        assert!(room_id.starts_with('!'));
-        assert!(room_id.contains(":parlotte.test"));
-
-        // Sync to pick up the room
-        client.sync_once().unwrap();
-
-        // List rooms — should contain our new room
-        let rooms = client.rooms().unwrap();
-        assert_eq!(rooms.len(), 1);
-        assert_eq!(rooms[0].id, room_id);
-        assert_eq!(rooms[0].display_name, "Test Room");
-        // Note: modern Synapse enables encryption by default for new rooms
-    }
-
     // -- Test: Two users send and receive messages --
-
-    #[test]
-    fn two_users_messaging() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("alice");
-        let (bob, bob_id) = register_and_login("bob");
-
-        // Alice creates a room and invites Bob
-        let room_id = alice.create_room("Chat Room", false).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-
-        // Bob syncs to see the invite
-        bob.sync_once().unwrap();
-
-        // Verify the invited room appears in Bob's room list
-        let bob_rooms = bob.rooms().unwrap();
-        let invited = bob_rooms.iter().find(|r| r.id == room_id);
-        assert!(invited.is_some(), "Bob should see the invited room");
-        assert!(
-            invited.unwrap().is_invited,
-            "Room should be marked as invited"
-        );
-
-        bob.join_room(&room_id).unwrap();
-
-        // Both sync to see Bob's join
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // After joining, room should no longer be marked as invited
-        let bob_rooms = bob.rooms().unwrap();
-        let joined = bob_rooms.iter().find(|r| r.id == room_id);
-        assert!(
-            joined.is_some(),
-            "Bob should still see the room after joining"
-        );
-        assert!(
-            !joined.unwrap().is_invited,
-            "Room should not be marked as invited after joining"
-        );
-
-        // Alice sends a message
-        alice.send_message(&room_id, "Hello Bob!").unwrap();
-
-        // Both sync to receive the message
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Verify both users see the room
-        let alice_rooms = alice.rooms().unwrap();
-        let bob_rooms = bob.rooms().unwrap();
-        assert!(alice_rooms.iter().any(|r| r.id == room_id));
-        assert!(bob_rooms.iter().any(|r| r.id == room_id));
-
-        // Verify Alice's message is visible to both users
-        let alice_msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        let bob_msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-
-        assert!(
-            alice_msgs.iter().any(|m| m.body == "Hello Bob!"),
-            "Alice should see her own message"
-        );
-        assert!(
-            bob_msgs.iter().any(|m| m.body == "Hello Bob!"),
-            "Bob should see Alice's message"
-        );
-    }
 
     // -- Test: Multi-message conversation between two users --
 
-    #[test]
-    fn two_users_conversation() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("conv_alice");
-        let (bob, bob_id) = register_and_login("conv_bob");
-
-        // Alice creates a room and invites Bob
-        let room_id = alice.create_room("Conversation", false).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-
-        bob.sync_once().unwrap();
-        bob.join_room(&room_id).unwrap();
-
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Exchange several messages
-        alice
-            .send_message(&room_id, "Hey Bob, how are you?")
-            .unwrap();
-        bob.sync_once().unwrap();
-
-        bob.send_message(&room_id, "I'm good Alice! You?").unwrap();
-        alice.sync_once().unwrap();
-
-        alice.send_message(&room_id, "Great, thanks!").unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Both should see all three messages
-        let alice_msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        let bob_msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-
-        let expected = [
-            "Hey Bob, how are you?",
-            "I'm good Alice! You?",
-            "Great, thanks!",
-        ];
-        for body in &expected {
-            assert!(
-                alice_msgs.iter().any(|m| m.body == *body),
-                "Alice missing message: {body}"
-            );
-            assert!(
-                bob_msgs.iter().any(|m| m.body == *body),
-                "Bob missing message: {body}"
-            );
-        }
-
-        // Messages should be ordered by timestamp (oldest first)
-        let alice_texts: Vec<&str> = alice_msgs.iter().map(|m| m.body.as_str()).collect();
-        assert_eq!(
-            alice_texts.iter().position(|b| *b == expected[0]).unwrap()
-                < alice_texts.iter().position(|b| *b == expected[1]).unwrap(),
-            true,
-            "Messages should be in chronological order"
-        );
-    }
-
     // -- Test: Room display name resolution --
-
-    #[test]
-    fn room_display_name() {
-        require_synapse();
-        let (client, _) = register_and_login("display_name");
-
-        // Create rooms with different names
-        let room1_id = client.create_room("Living Room", false).unwrap();
-        let room2_id = client.create_room("Kitchen", false).unwrap();
-
-        client.sync_once().unwrap();
-
-        let rooms = client.rooms().unwrap();
-        assert_eq!(rooms.len(), 2);
-
-        let room1 = rooms.iter().find(|r| r.id == room1_id).unwrap();
-        let room2 = rooms.iter().find(|r| r.id == room2_id).unwrap();
-
-        assert_eq!(room1.display_name, "Living Room");
-        assert_eq!(room2.display_name, "Kitchen");
-    }
 
     // -- Test: Leave room --
 
-    #[test]
-    fn leave_room() {
-        require_synapse();
-        let (client, _) = register_and_login("leave");
-
-        let room_id = client.create_room("Goodbye Room", false).unwrap();
-        client.sync_once().unwrap();
-        assert_eq!(client.rooms().unwrap().len(), 1);
-
-        client.leave_room(&room_id).unwrap();
-        client.sync_once().unwrap();
-        assert_eq!(client.rooms().unwrap().len(), 0);
-    }
-
     // -- Test: Room members --
-
-    #[test]
-    fn room_members_list() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("members_alice");
-        let (bob, bob_id) = register_and_login("members_bob");
-
-        // Alice creates a room and invites Bob
-        let room_id = alice.create_room("Members Test", false).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-
-        bob.sync_once().unwrap();
-        bob.join_room(&room_id).unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Alice should see both members
-        let members = alice.room_members(&room_id).unwrap();
-        assert_eq!(members.len(), 2, "Room should have 2 members");
-
-        // Alice is the creator, should be admin
-        let alice_member = members.iter().find(|m| m.user_id == _alice_id).unwrap();
-        assert_eq!(alice_member.role, "admin");
-
-        // Bob is a regular member
-        let bob_member = members.iter().find(|m| m.user_id == bob_id).unwrap();
-        assert_eq!(bob_member.role, "member");
-    }
 
     // -- Test: Multiple syncs are idempotent --
 
@@ -443,35 +218,6 @@ mod tests {
 
     // -- Test: Message editing --
 
-    #[test]
-    fn edit_message() {
-        require_synapse();
-        let (alice, _) = register_and_login("edit_alice");
-
-        let room_id = alice.create_room("Edit Test", false).unwrap();
-        alice.sync_once().unwrap();
-
-        alice.send_message(&room_id, "Original message").unwrap();
-        alice.sync_once().unwrap();
-
-        let msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        let event_id = &msgs
-            .iter()
-            .find(|m| m.body == "Original message")
-            .unwrap()
-            .event_id;
-
-        alice
-            .edit_message(&room_id, event_id, "Edited message")
-            .unwrap();
-        alice.sync_once().unwrap();
-
-        let msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        let edited = msgs.iter().find(|m| m.event_id == *event_id).unwrap();
-        assert_eq!(edited.body, "Edited message");
-        assert!(edited.is_edited, "Message should be marked as edited");
-    }
-
     // -- Test: A cross-sender edit must not rewrite another user's message --
 
     #[test]
@@ -556,124 +302,9 @@ mod tests {
 
     // -- Test: Message deletion (redaction) --
 
-    #[test]
-    fn redact_message() {
-        require_synapse();
-        let (alice, _) = register_and_login("redact_alice");
-
-        let room_id = alice.create_room("Redact Test", false).unwrap();
-        alice.sync_once().unwrap();
-
-        alice.send_message(&room_id, "Delete me").unwrap();
-        alice.sync_once().unwrap();
-
-        let msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        assert!(msgs.iter().any(|m| m.body == "Delete me"));
-        let event_id = &msgs
-            .iter()
-            .find(|m| m.body == "Delete me")
-            .unwrap()
-            .event_id;
-
-        alice.redact_message(&room_id, event_id).unwrap();
-        alice.sync_once().unwrap();
-
-        let msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        assert!(
-            !msgs.iter().any(|m| m.body == "Delete me"),
-            "Redacted message should not appear"
-        );
-    }
-
     // -- Test: Unread count and read receipts --
 
-    #[test]
-    fn unread_count_and_read_receipt() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("unread_alice");
-        let (bob, bob_id) = register_and_login("unread_bob");
-
-        // Alice creates a room and invites Bob
-        let room_id = alice.create_room("Unread Test", false).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-
-        bob.sync_once().unwrap();
-        bob.join_room(&room_id).unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Alice sends a message
-        alice.send_message(&room_id, "Unread message").unwrap();
-        bob.sync_once().unwrap();
-
-        // Bob should have unread notifications
-        let bob_rooms = bob.rooms().unwrap();
-        let room = bob_rooms.iter().find(|r| r.id == room_id).unwrap();
-        assert!(
-            room.unread_count > 0,
-            "Bob should have unread notifications"
-        );
-
-        // Bob reads the messages and sends a read receipt
-        let bob_msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-        let last_event_id = &bob_msgs.last().unwrap().event_id;
-        bob.send_read_receipt(&room_id, last_event_id).unwrap();
-        // With the event cache enabled (required by the Timeline API), the
-        // computed unread count clears once the public read receipt has
-        // round-tripped through sync — one extra sync cycle, which the app's
-        // continuous sync loop performs automatically. A single sync_once can
-        // observe the receipt mid-flight, so settle over two cycles.
-        bob.sync_once().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        bob.sync_once().unwrap();
-
-        // After the read receipt settles, the unread count should be 0
-        let bob_rooms = bob.rooms().unwrap();
-        let room = bob_rooms.iter().find(|r| r.id == room_id).unwrap();
-        assert_eq!(
-            room.unread_count, 0,
-            "Unread count should be 0 after read receipt"
-        );
-    }
-
     // -- Test: Public room discovery and join --
-
-    #[test]
-    fn public_room_discovery_and_join() {
-        require_synapse();
-        let (alice, _) = register_and_login("pub_alice");
-        let (bob, _) = register_and_login("pub_bob");
-
-        // Alice creates a public room
-        let room_id = alice.create_room("Public Lounge", true).unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Bob discovers it via the directory
-        let public = bob.public_rooms().unwrap();
-        assert!(
-            public.iter().any(|r| r.id == room_id),
-            "Public room should appear in directory"
-        );
-
-        let found = public.iter().find(|r| r.id == room_id).unwrap();
-        assert_eq!(found.name.as_deref(), Some("Public Lounge"));
-
-        // Bob joins the public room (no invite needed)
-        bob.join_room(&room_id).unwrap();
-        bob.sync_once().unwrap();
-
-        let bob_rooms = bob.rooms().unwrap();
-        assert!(bob_rooms.iter().any(|r| r.id == room_id));
-
-        // Both can exchange messages
-        alice.send_message(&room_id, "Welcome!").unwrap();
-        bob.sync_once().unwrap();
-
-        let msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-        assert!(msgs.iter().any(|m| m.body == "Welcome!"));
-    }
 
     #[test]
     fn message_pagination() {
@@ -742,133 +373,7 @@ mod tests {
 
     // -- Test: Reply to a message --
 
-    #[test]
-    fn reply_to_message() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("reply_alice");
-        let (bob, bob_id) = register_and_login("reply_bob");
-
-        // Alice creates a room and invites Bob
-        let room_id = alice.create_room("Reply Test", false).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-        bob.sync_once().unwrap();
-        bob.join_room(&room_id).unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Alice sends the original message
-        alice.send_message(&room_id, "Original message").unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Bob finds the original message's event ID
-        let bob_msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-        let original = bob_msgs
-            .iter()
-            .find(|m| m.body == "Original message")
-            .expect("Bob should see Alice's original message");
-        let original_event_id = original.event_id.clone();
-        assert!(
-            original.replied_to_event_id.is_none(),
-            "Original message should not be a reply"
-        );
-
-        // Bob replies to Alice's message
-        bob.send_reply(&room_id, &original_event_id, "This is a reply")
-            .unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Both users should see the reply with the correct replied_to_event_id
-        let alice_msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        let alice_reply = alice_msgs
-            .iter()
-            .find(|m| m.body == "This is a reply")
-            .expect("Alice should see Bob's reply");
-        assert_eq!(
-            alice_reply.replied_to_event_id.as_deref(),
-            Some(original_event_id.as_str()),
-            "Reply should reference the original message"
-        );
-
-        let bob_msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-        let bob_reply = bob_msgs
-            .iter()
-            .find(|m| m.body == "This is a reply")
-            .expect("Bob should see his own reply");
-        assert_eq!(
-            bob_reply.replied_to_event_id.as_deref(),
-            Some(original_event_id.as_str()),
-            "Reply should reference the original message for Bob too"
-        );
-    }
-
     // -- Test: Typing indicators between two users --
-
-    #[test]
-    fn typing_indicator_between_users() {
-        require_synapse();
-        let (alice, alice_id) = register_and_login("typing_alice");
-        let (bob, bob_id) = register_and_login("typing_bob");
-
-        // Alice creates a room and invites Bob
-        let room_id = alice.create_room("Typing Test", false).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-
-        bob.sync_once().unwrap();
-        bob.join_room(&room_id).unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Alice starts typing
-        alice.send_typing_notice(&room_id, true).unwrap();
-
-        // Bob syncs with a listener that captures typing updates
-        let typing_updates: std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>> =
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-
-        struct TypingListener {
-            updates: std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>,
-        }
-        impl parlotte_core::SyncListener for TypingListener {
-            fn on_sync_update(&self) {}
-            fn on_typing_update(&self, room_id: String, user_ids: Vec<String>) {
-                self.updates.lock().unwrap().push((room_id, user_ids));
-            }
-        }
-
-        let listener = std::sync::Arc::new(TypingListener {
-            updates: typing_updates.clone(),
-        });
-
-        // Start sync for Bob and wait for typing to arrive
-        bob.start_sync(listener).unwrap();
-
-        // Wait up to 10 seconds for a typing update
-        let start = std::time::Instant::now();
-        let mut found_typing = false;
-        while start.elapsed() < std::time::Duration::from_secs(10) {
-            let updates = typing_updates.lock().unwrap();
-            if updates
-                .iter()
-                .any(|(rid, uids)| *rid == room_id && uids.contains(&alice_id))
-            {
-                found_typing = true;
-                break;
-            }
-            drop(updates);
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-
-        bob.stop_sync();
-
-        assert!(
-            found_typing,
-            "Bob should have received a typing update showing Alice is typing"
-        );
-    }
 
     // -- Test: Persistent sync loop start -> callback -> stop --
 
@@ -963,33 +468,6 @@ mod tests {
 
     // -- Test: Create a direct message (m.direct, encrypted, is_direct) --
 
-    #[test]
-    fn create_direct_message() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("dm_alice");
-        let (bob, bob_id) = register_and_login("dm_bob");
-
-        let room_id = alice.create_dm(&bob_id).unwrap();
-        alice.sync_once().unwrap();
-
-        // The room must be flagged as a direct message and encrypted.
-        let rooms = alice.rooms().unwrap();
-        let dm = rooms
-            .iter()
-            .find(|r| r.id == room_id)
-            .expect("DM should appear in alice's room list");
-        assert!(dm.is_direct, "DM must be flagged m.direct");
-        assert!(dm.is_encrypted, "DM should be encrypted by default");
-
-        // Bob should receive the invite to the DM.
-        bob.sync_once().unwrap();
-        let bob_rooms = bob.rooms().unwrap();
-        assert!(
-            bob_rooms.iter().any(|r| r.id == room_id),
-            "bob should see the DM invite"
-        );
-    }
-
     // -- Test: Creating a DM twice reuses the same room (no duplicate) --
 
     #[test]
@@ -1058,7 +536,6 @@ mod tests {
         // outside a reactor. If Drop panics/aborts, the test process dies and
         // the test fails; reaching the assert means teardown was clean.
         drop(client);
-        assert!(true, "client dropped with active sync without aborting");
     }
 
     // -- Test: Restarting sync does not leave a second loop running --
@@ -1206,57 +683,6 @@ mod tests {
 
     // -- Test: Send and receive reactions --
 
-    #[test]
-    fn send_and_receive_reaction() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("react_alice");
-        let (bob, bob_id) = register_and_login("react_bob");
-
-        let room_id = alice.create_room("Reaction Room", true).unwrap();
-        alice.sync_once().unwrap();
-        alice.invite_user(&room_id, &bob_id).unwrap();
-
-        bob.sync_once().unwrap();
-        bob.join_room(&room_id).unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Alice sends a message
-        alice.send_message(&room_id, "React to this!").unwrap();
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Bob finds the message and reacts with thumbs up
-        let bob_msgs = bob.messages(&room_id, 50, None).unwrap().messages;
-        let target = bob_msgs
-            .iter()
-            .find(|m| m.body == "React to this!")
-            .unwrap();
-        let reaction_event_id = bob
-            .send_reaction(&room_id, &target.event_id, "\u{1f44d}")
-            .expect("bob should be able to react");
-        assert!(
-            reaction_event_id.starts_with('$'),
-            "reaction should return a valid event ID"
-        );
-
-        // Both sync
-        alice.sync_once().unwrap();
-        bob.sync_once().unwrap();
-
-        // Alice should see the reaction on the message
-        let alice_msgs = alice.messages(&room_id, 50, None).unwrap().messages;
-        let reacted = alice_msgs
-            .iter()
-            .find(|m| m.body == "React to this!")
-            .unwrap();
-        assert!(
-            reacted.reactions.iter().any(|r| r.key == "\u{1f44d}"),
-            "Alice should see Bob's thumbs up reaction, got: {:?}",
-            reacted.reactions
-        );
-    }
-
     // -- Test: User profile (display name + avatar) --
 
     #[test]
@@ -1297,43 +723,6 @@ mod tests {
         alice.remove_avatar().unwrap();
         let profile = alice.get_profile().unwrap();
         assert!(profile.avatar_url.is_none(), "avatar should be removed");
-    }
-
-    #[test]
-    fn room_settings_name_and_topic() {
-        require_synapse();
-        let (alice, _alice_id) = register_and_login("room_settings");
-
-        // Create a room and sync to pick it up.
-        let room_id = alice.create_room("Original Name", false).unwrap();
-        alice.sync_once().unwrap();
-        let rooms = alice.rooms().unwrap();
-        let room = rooms.iter().find(|r| r.id == room_id).unwrap();
-        assert_eq!(room.display_name, "Original Name");
-        assert!(room.topic.is_none());
-
-        // Rename the room.
-        alice.set_room_name(&room_id, "Renamed Room").unwrap();
-        alice.sync_once().unwrap();
-        let rooms = alice.rooms().unwrap();
-        let room = rooms.iter().find(|r| r.id == room_id).unwrap();
-        assert_eq!(room.display_name, "Renamed Room");
-
-        // Set a topic.
-        alice
-            .set_room_topic(&room_id, "A room for testing")
-            .unwrap();
-        alice.sync_once().unwrap();
-        let rooms = alice.rooms().unwrap();
-        let room = rooms.iter().find(|r| r.id == room_id).unwrap();
-        assert_eq!(room.topic.as_deref(), Some("A room for testing"));
-
-        // Update the topic.
-        alice.set_room_topic(&room_id, "Updated topic").unwrap();
-        alice.sync_once().unwrap();
-        let rooms = alice.rooms().unwrap();
-        let room = rooms.iter().find(|r| r.id == room_id).unwrap();
-        assert_eq!(room.topic.as_deref(), Some("Updated topic"));
     }
 
     #[test]
@@ -1458,9 +847,9 @@ mod tests {
         );
     }
 
-    // -- Timeline API: display, local echo, and back-pagination --
+    // -- Timeline API: back-pagination --
 
-    use parlotte_core::{MessageInfo, SyncListener, TimelineListener};
+    use parlotte_core::{MessageInfo, TimelineListener};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -1486,12 +875,6 @@ mod tests {
         }
     }
 
-    /// Drives the persistent sync loop so the timeline receives remote echoes.
-    struct NoopSync;
-    impl SyncListener for NoopSync {
-        fn on_sync_update(&self) {}
-    }
-
     /// Poll the collector until `predicate` holds or `timeout` elapses; returns
     /// the last observed snapshot either way.
     fn wait_for(
@@ -1507,55 +890,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-    }
-
-    #[test]
-    fn timeline_displays_messages_and_local_echo() {
-        require_synapse();
-        let (alice, alice_id) = register_and_login("tl_alice");
-
-        let room_id = alice.create_room("Timeline Test", false).unwrap();
-        alice.sync_once().unwrap();
-
-        // A message sent the classic (room-based) way, before subscribing.
-        alice.send_message(&room_id, "first message").unwrap();
-        alice.sync_once().unwrap();
-
-        // Keep sync running so the timeline gets remote echoes / send confirms.
-        alice.start_sync(Arc::new(NoopSync)).unwrap();
-
-        let collector = SnapshotCollector::new();
-        alice.start_timeline(&room_id, collector.clone()).unwrap();
-
-        // The initial snapshot (or a near-immediate one) shows the existing message.
-        let snap = wait_for(&collector, Duration::from_secs(15), |m| {
-            m.iter().any(|x| x.body == "first message")
-        });
-        assert!(
-            snap.iter().any(|m| m.body == "first message"),
-            "timeline should show the existing message; got {:?}",
-            snap.iter().map(|m| m.body.clone()).collect::<Vec<_>>()
-        );
-
-        // Send through the timeline: a local echo should appear, then resolve
-        // to a confirmed message with a real event id.
-        alice.timeline_send_message(&room_id, "echo test").unwrap();
-        let snap = wait_for(&collector, Duration::from_secs(15), |m| {
-            m.iter()
-                .any(|x| x.body == "echo test" && !x.event_id.is_empty())
-        });
-        let echo = snap
-            .iter()
-            .find(|m| m.body == "echo test")
-            .expect("local echo should appear in the timeline");
-        assert_eq!(echo.sender, alice_id, "echo should be from the sender");
-        assert!(
-            !echo.event_id.is_empty(),
-            "echo should resolve to a real event id once sent"
-        );
-
-        alice.stop_timeline();
-        alice.stop_sync();
     }
 
     #[test]

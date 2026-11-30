@@ -46,17 +46,13 @@ extension MessageInfo {
 /// A mock MatrixClient for unit testing AppState state transitions.
 /// Methods record calls and return configurable results.
 ///
-/// Error injection: set per-method error properties (e.g. `sendMessageError`)
+/// Error injection: set per-method error properties (e.g. `editMessageError`)
 /// for targeted failures, or set `shouldThrow` as a catch-all for any method.
 final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     // MARK: - Call tracking
 
-    var sendMessageCalls: [(roomId: String, body: String)] = []
-    var sendReplyCalls: [(roomId: String, eventId: String, body: String)] = []
     var editMessageCalls: [(roomId: String, eventId: String, newBody: String)] = []
     var redactMessageCalls: [(roomId: String, eventId: String)] = []
-    var sendReactionCalls: [(roomId: String, eventId: String, key: String)] = []
-    var redactReactionCalls: [(roomId: String, reactionEventId: String)] = []
     var sendReadReceiptCalls: [(roomId: String, eventId: String)] = []
     var sendTypingNoticeCalls: [(roomId: String, isTyping: Bool)] = []
     var sendAttachmentCalls: [(roomId: String, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?)] = []
@@ -64,9 +60,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var messagesCalls: [(roomId: String, limit: UInt64, from: String?)] = []
     var leaveRoomCalls: [String] = []
     var inviteUserCalls: [(roomId: String, userId: String)] = []
-    var createRoomCalls: [(name: String, isPublic: Bool)] = []
-    var publicRoomsCalls = 0
-    var stopSyncCalls = 0
     var logoutCalls = 0
     var getProfileCalls = 0
     var setDisplayNameCalls: [String] = []
@@ -81,7 +74,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var unbanUserCalls: [(roomId: String, userId: String, reason: String?)] = []
     var ignoreUserCalls: [String] = []
     var unignoreUserCalls: [String] = []
-    var ignoredUsersCalls = 0
 
     // MARK: - Configurable behavior
 
@@ -92,14 +84,9 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var shouldThrow: Error?
 
     /// Per-method errors — take precedence over shouldThrow.
-    var sendMessageError: Error?
-    var sendReplyError: Error?
     var editMessageError: Error?
     var redactMessageError: Error?
-    var sendReactionError: Error?
     var sendReactionResult: String = "$reaction:example.com"
-    var redactReactionError: Error?
-    var sendReadReceiptError: Error?
     var sendTypingNoticeError: Error?
     var sendAttachmentError: Error?
     var downloadMediaError: Error?
@@ -118,14 +105,11 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var setAvatarError: Error?
     var setAvatarResult: String = "mxc://example.com/avatar123"
     var removeAvatarError: Error?
-    var roomMembersError: Error?
     var roomMembersResult: [RoomMemberInfo] = []
     var setRoomNameError: Error?
     var setRoomTopicError: Error?
     var setUserPowerLevelError: Error?
-    var kickUserError: Error?
     var banUserError: Error?
-    var unbanUserError: Error?
     var ignoreUserError: Error?
     var unignoreUserError: Error?
     var ignoredUsersError: Error?
@@ -133,13 +117,10 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     // Recovery
     var recoveryStateResult: RecoveryState = .disabled
-    var recoveryStateCalls = 0
     var enableRecoveryCalls: [String?] = []
     var enableRecoveryResult: String = "Es Tb TEST RECOVERY KEY"
     var enableRecoveryError: Error?
     var disableRecoveryCalls = 0
-    var disableRecoveryError: Error?
-    var recoverCalls: [String] = []
     var recoverError: Error?
     var beginResetIdentityCalls = 0
     var beginResetIdentityResult: String? = "https://example.com/approve"
@@ -149,8 +130,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var finishResetIdentityError: Error?
     var cancelResetIdentityCalls = 0
     var isLastDeviceResult: Bool? = nil
-    var isLastDeviceError: Error?
-    var isLastDeviceCalls = 0
 
     private func errorFor(_ specific: Error?) throws {
         if let err = specific ?? shouldThrow { throw err }
@@ -164,15 +143,11 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     @discardableResult
     func sendMessage(roomId: String, body: String) async throws -> String {
-        try errorFor(sendMessageError)
-        sendMessageCalls.append((roomId, body))
         return sendMessageResult
     }
 
     @discardableResult
     func sendReply(roomId: String, eventId: String, body: String) async throws -> String {
-        try errorFor(sendReplyError)
-        sendReplyCalls.append((roomId, eventId, body))
         return sendReplyResult
     }
 
@@ -187,18 +162,13 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     func sendReaction(roomId: String, eventId: String, key: String) async throws -> String {
-        try errorFor(sendReactionError)
-        sendReactionCalls.append((roomId, eventId, key))
         return sendReactionResult
     }
 
     func redactReaction(roomId: String, reactionEventId: String) async throws {
-        try errorFor(redactReactionError)
-        redactReactionCalls.append((roomId, reactionEventId))
     }
 
     func sendReadReceipt(roomId: String, eventId: String) async throws {
-        try errorFor(sendReadReceiptError)
         sendReadReceiptCalls.append((roomId, eventId))
     }
 
@@ -260,7 +230,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     func stopSync() {
-        stopSyncCalls += 1
     }
 
     func getProfile() async throws -> UserProfile {
@@ -301,7 +270,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     func kickUser(roomId: String, userId: String, reason: String?) async throws {
-        try errorFor(kickUserError)
         kickUserCalls.append((roomId, userId, reason))
     }
 
@@ -311,7 +279,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     func unbanUser(roomId: String, userId: String, reason: String?) async throws {
-        try errorFor(unbanUserError)
         unbanUserCalls.append((roomId, userId, reason))
     }
 
@@ -327,7 +294,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     func ignoredUsers() async throws -> [String] {
         try errorFor(ignoredUsersError)
-        ignoredUsersCalls += 1
         return ignoredUsersResult
     }
 
@@ -338,23 +304,16 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     var sessionResult: MatrixSessionData?
-    var restoreSessionError: Error?
     var syncOnceError: Error?
-    var restoreSessionCalls = 0
-    var syncOnceCalls = 0
 
     func session() async -> MatrixSessionData? { sessionResult }
     func restoreSession(_ sessionData: MatrixSessionData) async throws {
-        try errorFor(restoreSessionError)
-        restoreSessionCalls += 1
     }
     func syncOnce() async throws {
         try errorFor(syncOnceError)
-        syncOnceCalls += 1
     }
     func createRoom(name: String, isPublic: Bool) async throws -> String {
         try errorFor(createRoomError)
-        createRoomCalls.append((name, isPublic))
         return createRoomResult
     }
 
@@ -378,12 +337,10 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     func publicRooms() async throws -> [PublicRoomInfo] {
         try errorFor(publicRoomsError)
-        publicRoomsCalls += 1
         return publicRoomsResult
     }
     func joinRoom(roomId: String) async throws {}
     func roomMembers(roomId: String) async throws -> [RoomMemberInfo] {
-        try errorFor(roomMembersError)
         roomMembersCalls.append(roomId)
         return roomMembersResult
     }
@@ -391,8 +348,11 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         try errorFor(inviteUserError)
         inviteUserCalls.append((roomId, userId))
     }
+    /// Delay `loginMethods()` to simulate a slow homeserver probe.
+    var loginMethodsDelay: Duration?
     func loginMethods() async throws -> LoginMethods {
-        LoginMethods(supportsPassword: true, supportsSso: false, ssoProviders: [], supportsOidc: false)
+        if let loginMethodsDelay { try? await Task.sleep(for: loginMethodsDelay) }
+        return LoginMethods(supportsPassword: true, supportsSso: false, ssoProviders: [], supportsOidc: false)
     }
     func ssoLoginUrl(redirectUrl: String, idpId: String?) async throws -> String { "" }
     func loginSsoCallback(callbackUrl: String) async throws -> SessionInfo {
@@ -414,8 +374,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     /// snapshots through `emitTimeline`.
     var timelineListener: ParlotteTimelineListener?
     var activeTimelineRoom: String?
-    var startTimelineCalls: [String] = []
-    var stopTimelineCalls = 0
     /// Snapshot delivered synchronously when `startTimeline` is called.
     var timelineInitialSnapshot: [MessageInfo] = []
     var paginateTimelineBackCalls: [(roomId: String, numEvents: UInt16)] = []
@@ -428,14 +386,12 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var timelineToggleReactionError: Error?
 
     func startTimeline(roomId: String, listener: ParlotteTimelineListener) throws {
-        startTimelineCalls.append(roomId)
         activeTimelineRoom = roomId
         timelineListener = listener
         listener.onTimelineUpdate(messages: timelineInitialSnapshot)
     }
 
     func stopTimeline() {
-        stopTimelineCalls += 1
         activeTimelineRoom = nil
         timelineListener = nil
     }
@@ -472,7 +428,6 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     func recoveryState() async -> RecoveryState {
-        recoveryStateCalls += 1
         return recoveryStateResult
     }
 
@@ -484,29 +439,19 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     func disableRecovery() async throws {
         disableRecoveryCalls += 1
-        try errorFor(disableRecoveryError)
     }
 
     func recover(recoveryKey: String) async throws {
-        recoverCalls.append(recoveryKey)
         try errorFor(recoverError)
     }
 
-    var resetRecoveryKeyCalls = 0
-    var resetRecoveryKeyError: Error?
     var resetRecoveryKeyResult = "Es Tb NEW RECOVERY KEY"
-    var downloadRoomKeysCalls: [String] = []
-    var downloadRoomKeysError: Error?
 
     func resetRecoveryKey() async throws -> String {
-        try errorFor(resetRecoveryKeyError)
-        resetRecoveryKeyCalls += 1
         return resetRecoveryKeyResult
     }
 
     func downloadRoomKeys(roomId: String) async throws {
-        try errorFor(downloadRoomKeysError)
-        downloadRoomKeysCalls.append(roomId)
     }
 
     func beginResetIdentity() async throws -> String? {
@@ -526,76 +471,46 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     func isLastDevice() async throws -> Bool? {
-        isLastDeviceCalls += 1
-        try errorFor(isLastDeviceError)
         return isLastDeviceResult
     }
 
     // Verification
     var verificationListener: ParlotteVerificationListener?
-    var requestSelfVerificationCalls = 0
-    var requestSelfVerificationError: Error?
     var requestSelfVerificationResult = VerificationRequestInfo(
         flowId: "$flow:example.com",
         otherUserId: "@test:example.com",
         isSelfVerification: true,
         weStarted: true
     )
-    var acceptVerificationCalls = 0
-    var acceptVerificationError: Error?
-    var startSasVerificationCalls = 0
-    var startSasVerificationError: Error?
-    var confirmSasVerificationCalls = 0
-    var confirmSasVerificationError: Error?
-    var sasMismatchCalls = 0
-    var sasMismatchError: Error?
-    var cancelVerificationCalls = 0
-    var cancelVerificationError: Error?
-    var verificationStateCalls = 0
     var verificationStateResult: VerificationState?
-    var clearVerificationCalls = 0
 
     func setVerificationListener(_ listener: ParlotteVerificationListener) {
         verificationListener = listener
     }
 
     func requestSelfVerification() async throws -> VerificationRequestInfo {
-        requestSelfVerificationCalls += 1
-        try errorFor(requestSelfVerificationError)
         return requestSelfVerificationResult
     }
 
     func acceptVerification() async throws {
-        acceptVerificationCalls += 1
-        try errorFor(acceptVerificationError)
     }
 
     func startSasVerification() async throws {
-        startSasVerificationCalls += 1
-        try errorFor(startSasVerificationError)
     }
 
     func confirmSasVerification() async throws {
-        confirmSasVerificationCalls += 1
-        try errorFor(confirmSasVerificationError)
     }
 
     func sasMismatch() async throws {
-        sasMismatchCalls += 1
-        try errorFor(sasMismatchError)
     }
 
     func cancelVerification() async throws {
-        cancelVerificationCalls += 1
-        try errorFor(cancelVerificationError)
     }
 
     func verificationState() async -> VerificationState? {
-        verificationStateCalls += 1
         return verificationStateResult
     }
 
     func clearVerification() async {
-        clearVerificationCalls += 1
     }
 }

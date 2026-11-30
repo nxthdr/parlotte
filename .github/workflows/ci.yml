@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust (fmt, clippy, test)
+    name: Rust (fmt, clippy, unit tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -28,15 +28,15 @@ jobs:
       - name: Format check
         run: cargo fmt --all --check
 
-      - name: Clippy (parlotte-core, parlotte-ffi)
-        run: cargo clippy -p parlotte-core -p parlotte-ffi --all-targets -- -D warnings
+      - name: Clippy
+        run: cargo clippy -p parlotte-core -p parlotte-ffi -p parlotte-integration --all-targets -- -D warnings
 
-      - name: Unit tests (parlotte-core)
-        run: cargo test -p parlotte-core
+      - name: Unit tests (core + FFI)
+        run: cargo test -p parlotte-core -p parlotte-ffi
 
-  swift:
-    name: Swift state management tests
-    runs-on: macos-latest
+  integration:
+    name: Rust integration (Synapse in Docker)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -46,9 +46,53 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
+      - name: Integration tests
+        run: ./scripts/run-integration-tests.sh --test-threads=1
+
+  apple:
+    name: Swift unit tests + end-to-end scenarios
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      # macOS runners have no Docker, so Synapse runs natively (same version
+      # and test config as tests/integration/docker-compose.yml).
+      - name: Set up Python for Synapse
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start Synapse
+        run: ./scripts/synapse-native.sh start
+
       - name: Build Apple bindings
         run: ./scripts/build-apple.sh debug
 
-      - name: Run TestRunner
+      - name: Swift state-management tests
         working-directory: apple/Parlotte
         run: swift run TestRunner
+
+      - name: Build the app
+        working-directory: apple/Parlotte
+        run: swift build --product Parlotte
+
+      - name: End-to-end scenarios
+        working-directory: apple/Parlotte
+        run: swift run E2ERunner
+
+      - name: Upload e2e failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: |
+            target/e2e/
+            target/synapse-native/homeserver.log
+          if-no-files-found: ignore

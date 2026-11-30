@@ -7,6 +7,7 @@
 #   make pair                # Synapse up, register alice/bob, launch both apps
 #   make alice / make bob    # launch a single profile (use two terminals)
 #   make test                # fast Rust unit tests (no Docker)
+#   make e2e                 # real app instances end-to-end against Synapse
 
 APPLE_DIR   := apple/Parlotte
 COMPOSE     := docker compose -f tests/integration/docker-compose.yml
@@ -49,6 +50,11 @@ bindings: ## Build the Rust static lib + regenerate Swift bindings
 app: ## Build a real Parlotte.app bundle (notifications/keychain work)
 	./scripts/build-app.sh
 
+.PHONY: e2e
+e2e: synapse ## End-to-end scenarios: real headless app instances vs local Synapse (FILTER=Messaging)
+	cd $(APPLE_DIR) && swift build --product Parlotte && \
+		swift run E2ERunner $(if $(FILTER),--filter $(FILTER),)
+
 .PHONY: test-swift
 test-swift: bindings ## Run the Swift state-management tests (no Xcode)
 	cd $(APPLE_DIR) && swift run TestRunner
@@ -63,6 +69,10 @@ run: bindings ## Run the macOS app (default profile, debug logging)
 
 # ----------------------------------------------------------------------------
 # Local Synapse + alice/bob multi-instance testing
+#
+# These run local test accounts, so they set PARLOTTE_INSECURE_TEST_SECRETS=1:
+# tokens go to 0600 files instead of the Keychain, which otherwise prompts for
+# the login password after every rebuild (unsigned binaries change identity).
 # ----------------------------------------------------------------------------
 
 .PHONY: synapse
@@ -79,11 +89,11 @@ synapse-down: ## Stop Synapse and delete its data volume
 
 .PHONY: alice
 alice: bindings ## Run the app as alice (run in its own terminal)
-	cd $(APPLE_DIR) && swift run Parlotte --profile alice --debug
+	cd $(APPLE_DIR) && PARLOTTE_INSECURE_TEST_SECRETS=1 swift run Parlotte --profile alice --debug
 
 .PHONY: bob
 bob: bindings ## Run the app as bob (run in its own terminal)
-	cd $(APPLE_DIR) && swift run Parlotte --profile bob --debug
+	cd $(APPLE_DIR) && PARLOTTE_INSECURE_TEST_SECRETS=1 swift run Parlotte --profile bob --debug
 
 .PHONY: pair
 pair: bindings synapse ## Synapse up + register users, then launch alice (background) and bob (foreground)
@@ -92,7 +102,8 @@ pair: bindings synapse ## Synapse up + register users, then launch alice (backgr
 	@echo "Launching two instances. Log in at http://localhost:8008 as alice/bob (password: password123)."
 	@echo "Quit bob to return to this terminal; alice keeps running until you quit its window."
 	@echo ""
-	cd $(APPLE_DIR) && ( ./.build/debug/Parlotte --profile alice --debug & ) && \
+	cd $(APPLE_DIR) && export PARLOTTE_INSECURE_TEST_SECRETS=1 && \
+		( ./.build/debug/Parlotte --profile alice --debug & ) && \
 		./.build/debug/Parlotte --profile bob --debug
 
 # ----------------------------------------------------------------------------

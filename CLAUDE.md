@@ -33,8 +33,10 @@ Modules:
 - `timeline.rs` — `TimelineManager`: wraps the `matrix-sdk-ui` `Timeline` for the
   active room. Subscribes to the diff stream and emits full `MessageInfo`
   snapshots via a `TimelineListener` callback; handles back-pagination and
-  local-echo sends (message/reply/reaction). The event cache is enabled in
-  `ParlotteClient::new` because the Timeline is backed by it.
+  local-echo sends (message/reply/reaction). The Timeline is backed by the
+  event cache, which `ensure_event_cache` subscribes at the first sync /
+  timeline — never before authentication, or the SDK's redecryptor dies and
+  "Unable to decrypt" events never heal.
 
 ### FFI (`parlotte-ffi`)
 
@@ -96,7 +98,27 @@ cd apple/Parlotte && swift run Parlotte --debug
 
 # Run Swift state management tests (no Xcode required)
 cd apple/Parlotte && swift run TestRunner
+
+# End-to-end scenarios: real headless app instances vs local Synapse (~25 s)
+make e2e                     # or: make e2e FILTER=Messaging
+
+# Drive the real app headlessly (debug IPC): launch, act, wait, screenshot.
+# See .claude/skills/testing/SKILL.md for the full command/predicate reference.
+scripts/pctl build
+scripts/pctl launch alice --fresh && scripts/pctl login alice alice
+scripts/pctl cmd alice send_message room=General body=hi
+scripts/pctl wait bob messages.-1.body eq hi --timeout 15
+scripts/pctl shot bob            # PNG path; rendered in-process
+scripts/pctl stop all
 ```
+
+**Verifying changes:** prefer a `pctl` scenario against local Synapse over
+reasoning about the code — it exercises SwiftUI → AppState → FFI → core →
+server for real, and `pctl shot` shows the result. Debug-only app flags:
+`--debug-ipc-port N`, `--headless`, `--reset-profile`; env
+`PARLOTTE_DEBUG_TOKEN` (IPC bearer token) and `PARLOTTE_INSECURE_TEST_SECRETS=1`
+(tokens in 0600 files, not the Keychain — unsigned rebuilds otherwise trigger a
+login-keychain prompt on every launch; set by pctl and `make alice/bob/pair`).
 
 > The generated Apple bindings (`apple/ParlotteSDK/RustFramework/`,
 > `Sources/ParlotteFFI/`, `Sources/ParlotteFFIHeaders/`) are build artifacts and
@@ -139,17 +161,22 @@ setup is documented at the top of `scripts/upload.sh`.
 - State management (sync manager lifecycle, optimistic UI updates)
 - Event listener registration
 
-**Swift state management tests** (`swift run TestRunner` from `apple/Parlotte`): Test AppState optimistic updates, failure revert, placeholder lifecycle, dedup, and room selection. Uses `MockMatrixClient` with `MatrixClientProtocol` for dependency injection. Uses Swift Testing framework (`import Testing`), not XCTest.
+**Swift state management tests** (`swift run TestRunner` from `apple/Parlotte`): Test AppState logic — optimistic updates and failure revert, staleness/epoch guards, logout cleanup, notification selection, room selection. Uses `MockMatrixClient` with `MatrixClientProtocol` for dependency injection. Uses Swift Testing framework (`import Testing`), not XCTest. Don't add tests that only assert "method X forwarded its arguments to the client" — a `pctl` scenario proves that for real.
+
+**End-to-end scenarios** (`make e2e`, `apple/Parlotte/E2E/`): the highest-value suite — two real headless app instances per scenario against Synapse, asserting on the *other* user's app. New user-facing features should get a scenario here. Cross-process checks must use `wait`; other checks use `try #require` / `expectFailure`, never `#expect` (only thrown failures capture screenshots, state and logs).
+
+**Driving the app by hand** (`scripts/pctl`): the debug IPC (`apple/Parlotte/Sources/ParlotteLib/Debug/`) exposes every user action as a command, `POST /wait` predicates, and in-process screenshots. New user-facing features should get a command in `DebugCommands.swift` so they're drivable.
 
 **Unit tests** (`cargo test -p parlotte-core`): Fast, no external dependencies. Embedded in each source file under `#[cfg(test)]`.
 
-**Integration tests** (`cargo test -p parlotte-integration`): Run against a real Synapse homeserver in Docker. Test end-to-end flows: registration, login, room creation, messaging between users, sync. See `tests/integration/docker-compose.yml`.
+**Integration tests** (`cargo test -p parlotte-integration`): Run the Rust core against a real Synapse in Docker, for core-only behaviour no app scenario reaches — sync-loop lifecycle, store persistence, edit-spoof rejection, pagination, error mapping. User-facing flows belong in the e2e suite, not here. Synapse is pinned in `tests/integration/docker-compose.yml` (Renovate bumps it).
 
-When adding a new core feature:
+When adding a new feature:
 1. Write the implementation in `parlotte-core`
 2. Add unit tests for validation and error paths
-3. Add integration tests for the happy path against Synapse
-4. Add UniFFI annotations in `parlotte-ffi`
+3. Add UniFFI annotations in `parlotte-ffi`
+4. Expose it as a debug-IPC command (`DebugCommands.swift`) and add an e2e scenario for the happy path (`apple/Parlotte/E2E/Tests`)
+5. Add a Rust integration test only for core behaviour the scenario can't observe
 
 ## Roadmap
 

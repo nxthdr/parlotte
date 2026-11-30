@@ -72,5 +72,28 @@ let package = Package(
             swiftSettings: testingFlags,
             linkerSettings: testingLinkerFlags
         ),
+        // End-to-end harness: launches real (headless) app processes and drives
+        // them over the debug IPC. Foundation lives here so scenarios don't
+        // need it (see DebugClient for why tests avoid Foundation).
+        .target(
+            name: "ParlotteE2EKit",
+            dependencies: ["ParlotteLib"],
+            path: "E2E/Kit",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "ParlotteE2EScenarios",
+            dependencies: ["ParlotteE2EKit"],
+            path: "E2E/Tests",
+            swiftSettings: testingFlags,
+            linkerSettings: testingLinkerFlags
+        ),
+        .executableTarget(
+            name: "E2ERunner",
+            dependencies: ["ParlotteE2EScenarios"],
+            path: "Sources/E2ERunner",
+            swiftSettings: testingFlags,
+            linkerSettings: testingLinkerFlags
+        ),
     ]
 )

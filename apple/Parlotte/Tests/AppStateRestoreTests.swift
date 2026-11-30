@@ -73,4 +73,29 @@ struct AppStateRestoreTests {
         #expect(appState.isCheckingSession == false)
         #expect(appState.loggedInUserId == "@me:x.com")
     }
+
+    @Test("A login-methods probe finishing after login doesn't replace the logged-in client")
+    func staleLoginProbeKeepsAuthenticatedClient() async {
+        let appState = AppState(profile: "restore-stale-probe")
+        let probe = MockMatrixClient()
+        probe.loginMethodsDelay = .milliseconds(300)
+        let authenticated = MockMatrixClient()
+        var built = 0
+        appState.clientFactory = { _, _ in
+            built += 1
+            return built == 1 ? probe : authenticated
+        }
+
+        // The login screen starts probing; the user logs in before it returns.
+        let detect = Task { await appState.detectLoginMethods() }
+        try? await Task.sleep(for: .milliseconds(30))
+        appState.username = "me"
+        appState.password = "pw"
+        await appState.login()
+        await detect.value
+
+        #expect(appState.isLoggedIn)
+        #expect(appState.client as AnyObject === authenticated)
+        appState.resetLocalData()
+    }
 }

@@ -105,15 +105,6 @@ struct AppStateEdgeCaseTests {
 
     // MARK: - inviteUser
 
-    @Test("inviteUser forwards roomId and userId to the client")
-    mutating func inviteUserCallsClient() async {
-        await appState.inviteUser(userId: "@bob:example.com")
-
-        #expect(mock.inviteUserCalls.count == 1)
-        #expect(mock.inviteUserCalls[0].roomId == "!room:example.com")
-        #expect(mock.inviteUserCalls[0].userId == "@bob:example.com")
-    }
-
     @Test("inviteUser is a no-op without a selected room")
     mutating func inviteUserRequiresRoom() async {
         appState.selectedRoomId = nil

@@ -1,6 +1,6 @@
 services:
   synapse-init:
-    image: ghcr.io/element-hq/synapse:latest
+    image: ghcr.io/element-hq/synapse:v1.166.0
     container_name: parlotte-synapse-init
     entrypoint: ["/start.py", "migrate_config"]
     environment:
@@ -12,7 +12,7 @@ services:
       - synapse-data:/data
 
   synapse:
-    image: ghcr.io/element-hq/synapse:latest
+    image: ghcr.io/element-hq/synapse:v1.166.0
     container_name: parlotte-synapse
     depends_on:
       synapse-init:

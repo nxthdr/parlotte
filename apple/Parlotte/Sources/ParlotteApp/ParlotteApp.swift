@@ -31,25 +31,52 @@ struct ParlotteApp: App {
         Task { _ = await dispatcher.requestAuthorization() }
 
         #if DEBUG
+        if CommandLine.arguments.contains("--reset-profile") {
+            // Start from a clean slate (saved session, tokens, SDK store) so
+            // automated runs don't inherit a previous run's login.
+            state.resetLocalData()
+        }
         if let port = Self.parseDebugIpcPort() {
-            // Generate a per-session bearer token and surface it on stderr.
-            // Without this, any local process (or a DNS-rebinding web page)
-            // could drive the IPC to read `pendingRecoveryKey` or confirm
-            // SAS verification on the user's behalf.
-            let token = AppState.randomToken(byteCount: 24)
+            // A bearer token guards the IPC: without it any local process (or
+            // a DNS-rebinding web page) could read `pendingRecoveryKey` or
+            // confirm SAS verification on the user's behalf. Scripts pass
+            // their own via PARLOTTE_DEBUG_TOKEN; otherwise one is generated
+            // per launch and printed to stderr.
+            let envToken = ProcessInfo.processInfo.environment["PARLOTTE_DEBUG_TOKEN"] ?? ""
+            let token = envToken.count >= 16 ? envToken : AppState.randomToken(byteCount: 24)
             let server = DebugServer(appState: state, authToken: token)
             do {
-                try server.start(port: port)
+                // Port 0 = OS-assigned; report the real one (the e2e harness
+                // parses this line to run instances in parallel).
+                let actual = try server.start(port: port)
                 Self.debugServer = server
-                FileHandle.standardError.write(Data("Debug IPC listening on 127.0.0.1:\(port) (token: \(token))\n".utf8))
+                let shown = envToken.count >= 16 ? "from PARLOTTE_DEBUG_TOKEN" : "token: \(token)"
+                FileHandle.standardError.write(Data("Debug IPC listening on 127.0.0.1:\(actual) (\(shown))\n".utf8))
             } catch {
                 FileHandle.standardError.write(Data("Failed to start debug IPC server on port \(port): \(error)\n".utf8))
             }
+        }
+        if Self.isHeadless {
+            // No Dock icon and never activate: an automated run must not steal
+            // focus from whatever the developer is doing.
+            NSApplication.shared.setActivationPolicy(.accessory)
+            return
         }
         #endif
 
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    /// `--headless` (DEBUG only): the window exists and renders — so
+    /// `/screenshot` and the IPC work — but is fully transparent and ignores
+    /// the mouse. Use a visible launch for `ax-inspect` (real clicks/keys).
+    static var isHeadless: Bool {
+        #if DEBUG
+        return CommandLine.arguments.contains("--headless")
+        #else
+        return false
+        #endif
     }
 
     var body: some Scene {
@@ -58,6 +85,9 @@ struct ParlotteApp: App {
                 .environment(appState)
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .tint(AppColor.accent)
+                .background {
+                    if Self.isHeadless { HeadlessWindowConfigurator() }
+                }
         }
         .defaultSize(width: 800, height: 600)
         .windowStyle(.hiddenTitleBar)
@@ -93,6 +123,46 @@ struct ParlotteApp: App {
         return nil
     }
     #endif
+}
+
+/// Makes the hosting window invisible and click-through as soon as it exists.
+private struct HeadlessWindowConfigurator: NSViewRepresentable {
+    final class Probe: NSView {
+        private var configured = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, !configured else { return }
+            configured = true
+            // Hide immediately so nothing flashes on screen...
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            // ...but defer the styleMask swap: this callback runs inside a
+            // layout pass, and replacing the title-bar views mid-layout freed
+            // objects AppKit was still walking (intermittent SIGSEGV in
+            // -[NSView _layoutSubtreeWithOldSize:]).
+            DispatchQueue.main.async { Self.park(window) }
+        }
+
+        private static func park(_ window: NSWindow) {
+            window.ignoresMouseEvents = true
+            window.hasShadow = false
+            // Park it off every screen: SwiftUI `.onHover` tracking still fires
+            // for a transparent click-through window, so whatever sat under the
+            // developer's cursor showed hover chrome in screenshots. AppKit
+            // keeps titled windows partly on-screen, so drop the title bar
+            // (already hidden — content layout is unchanged) to allow it.
+            let size = window.frame.size
+            window.styleMask = [.borderless, .resizable]
+            window.setContentSize(size)
+            let farLeft = NSScreen.screens.map(\.frame.minX).min() ?? 0
+            window.setFrameOrigin(NSPoint(x: farLeft - window.frame.width - 1000, y: 0))
+            window.orderBack(nil)
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 extension AppearanceMode {

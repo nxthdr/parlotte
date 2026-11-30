@@ -107,14 +107,6 @@ struct AppStateIgnoreTests {
 
     // MARK: - Refresh from account data
 
-    @Test("Refresh loads ignored users from client")
-    mutating func refreshLoadsFromClient() async {
-        mock.ignoredUsersResult = ["@bob:example.com", "@mallory:example.com"]
-        await appState.refreshIgnoredUsers()
-
-        #expect(appState.ignoredUsers == ["@bob:example.com", "@mallory:example.com"])
-    }
-
     @Test("Refresh keeps a just-ignored user the server hasn't echoed yet")
     mutating func refreshKeepsPendingIgnore() async {
         await appState.ignoreUser(userId: "@bob:example.com")
@@ -160,14 +152,6 @@ struct AppStateIgnoreTests {
     }
 
     // MARK: - Sync and logout triggers
-
-    @Test("Sync update refreshes the ignored user list")
-    mutating func syncUpdateRefreshesIgnored() async {
-        mock.ignoredUsersResult = ["@bob:example.com"]
-        await appState.handleSyncUpdate()
-
-        #expect(appState.ignoredUsers == ["@bob:example.com"])
-    }
 
     @Test("Logout clears ignored users")
     mutating func logoutClearsIgnored() async {

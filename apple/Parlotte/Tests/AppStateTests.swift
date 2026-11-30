@@ -53,15 +53,6 @@ struct AppStateTests {
 
     // MARK: - Send Message
 
-    @Test("Send message delegates to the timeline (no manual placeholder)")
-    mutating func sendMessageDelegatesToTimeline() async {
-        await appState.sendMessage(body: "Hello world")
-
-        #expect(mock.timelineSendMessageCalls.count == 1)
-        #expect(mock.timelineSendMessageCalls[0].roomId == "!room:example.com")
-        #expect(mock.timelineSendMessageCalls[0].body == "Hello world")
-    }
-
     @Test("Send message trims whitespace")
     mutating func sendMessageTrimsWhitespace() async {
         await appState.sendMessage(body: "  spaced  ")
@@ -92,16 +83,6 @@ struct AppStateTests {
 
     // MARK: - Send Reply
 
-    @Test("Send reply delegates to the timeline with the reply target")
-    mutating func sendReplyDelegatesToTimeline() async {
-        await appState.sendReply(eventId: "$evt:x.com", body: "reply text")
-
-        #expect(mock.timelineSendReplyCalls.count == 1)
-        #expect(mock.timelineSendReplyCalls[0].roomId == "!room:example.com")
-        #expect(mock.timelineSendReplyCalls[0].inReplyTo == "$evt:x.com")
-        #expect(mock.timelineSendReplyCalls[0].body == "reply text")
-    }
-
     @Test("Send reply ignores empty body")
     mutating func sendReplyIgnoresEmpty() async {
         await appState.sendReply(eventId: "$evt:x.com", body: "   ")
@@ -109,15 +90,6 @@ struct AppStateTests {
     }
 
     // MARK: - Edit Message
-
-    @Test("Edit message calls server")
-    mutating func editMessageCallsServer() async {
-        await appState.editMessage(eventId: "$e1:x.com", newBody: "Updated")
-
-        #expect(mock.editMessageCalls.count == 1)
-        #expect(mock.editMessageCalls[0].eventId == "$e1:x.com")
-        #expect(mock.editMessageCalls[0].newBody == "Updated")
-    }
 
     @Test("Edit message surfaces an error on failure")
     mutating func editMessageSurfacesError() async {
@@ -133,14 +105,6 @@ struct AppStateTests {
     }
 
     // MARK: - Delete Message
-
-    @Test("Delete message calls server")
-    mutating func deleteMessageCallsServer() async {
-        await appState.deleteMessage(eventId: "$e1:x.com")
-
-        #expect(mock.redactMessageCalls.count == 1)
-        #expect(mock.redactMessageCalls[0].eventId == "$e1:x.com")
-    }
 
     @Test("Delete with an empty event ID (local echo) is a no-op")
     mutating func deleteEmptyEventIdIsNoOp() async {
@@ -259,18 +223,6 @@ struct AppStateTests {
 
     // MARK: - Refresh Rooms
 
-    @Test("Refresh rooms updates room list")
-    mutating func refreshRoomsUpdatesRoomList() async {
-        mock.roomsResult = [
-            RoomInfo(id: "!a:x.com", displayName: "Alpha", isEncrypted: false, isPublic: false, isDirect: false, topic: nil, isInvited: false, unreadCount: 0),
-        ]
-
-        await appState.refreshRooms()
-
-        #expect(appState.rooms.count == 1)
-        #expect(appState.rooms[0].displayName == "Alpha")
-    }
-
     @Test("Refresh rooms zeroes unread count on selected room")
     mutating func refreshRoomsZeroesUnreadOnSelectedRoom() async {
         appState.selectedRoomId = "!a:x.com"
@@ -364,16 +316,6 @@ struct AppStateTests {
         #expect(appState.client == nil)
     }
 
-    @Test("Logout stops sync and calls server")
-    mutating func logoutStopsSyncAndCallsServer() async {
-        appState.isSyncActive = true
-
-        await appState.logout()
-
-        #expect(mock.stopSyncCalls == 1)
-        #expect(mock.logoutCalls == 1)
-    }
-
     @Test("handleUnknownToken clears all session state to prevent cross-account leakage")
     mutating func handleUnknownTokenClearsState() async {
         appState.isLoggedIn = true
@@ -454,15 +396,6 @@ struct AppStateTests {
         #expect(appState.typingUsers.isEmpty)
     }
 
-    @Test("Send typing notice calls client")
-    mutating func sendTypingNoticeCallsClient() async {
-        await appState.sendTypingNotice(isTyping: true)
-
-        #expect(mock.sendTypingNoticeCalls.count == 1)
-        #expect(mock.sendTypingNoticeCalls[0].roomId == "!room:example.com")
-        #expect(mock.sendTypingNoticeCalls[0].isTyping == true)
-    }
-
     @Test("Send typing notice requires selected room")
     mutating func sendTypingNoticeRequiresSelectedRoom() async {
         appState.selectedRoomId = nil
@@ -482,24 +415,6 @@ struct AppStateTests {
     }
 
     // MARK: - Attachments
-
-    @Test("Send attachment calls client with correct args")
-    mutating func sendAttachmentCallsClientWithArgs() async {
-        let data = MediaTestHelpers.stringBytes("pdf bytes")
-        let url = MediaTestHelpers.makeTempFile(name: "doc.pdf", contents: data)
-        defer { MediaTestHelpers.removeTempFile(at: url) }
-
-        await appState.sendAttachment(fileURL: url)
-
-        // The sent attachment surfaces via the timeline snapshot, not a local
-        // placeholder, so we only assert the upload was requested correctly.
-        #expect(mock.sendAttachmentCalls.count == 1)
-        let call = mock.sendAttachmentCalls[0]
-        #expect(call.roomId == "!room:example.com")
-        #expect(call.filename == "doc.pdf")
-        #expect(call.mimeType == "application/pdf")
-        #expect(call.data == data)
-    }
 
     @Test("Send attachment classifies image dimensions are read for images")
     mutating func sendAttachmentImageDetectsType() async {
@@ -559,16 +474,6 @@ struct AppStateTests {
 
 
     // MARK: - Reactions
-
-    @Test("Toggle reaction delegates to the timeline")
-    mutating func toggleReactionDelegatesToTimeline() async {
-        await appState.toggleReaction(eventId: "$msg:example.com", key: "\u{1f44d}")
-
-        #expect(mock.timelineToggleReactionCalls.count == 1)
-        #expect(mock.timelineToggleReactionCalls[0].roomId == "!room:example.com")
-        #expect(mock.timelineToggleReactionCalls[0].targetEventId == "$msg:example.com")
-        #expect(mock.timelineToggleReactionCalls[0].key == "\u{1f44d}")
-    }
 
     @Test("Toggle reaction on a local echo (empty event ID) is a no-op")
     mutating func toggleReactionEmptyEventIdIsNoOp() async {
@@ -829,39 +734,6 @@ struct AppStateTests {
 
     // MARK: - Sync update propagation
 
-    @Test("Sync update refreshes rooms — picks up server-side room list changes")
-    mutating func syncUpdateRefreshesRooms() async {
-        // Initial sync brings one room.
-        mock.roomsResult = [RoomInfo(
-            id: "!room:example.com",
-            displayName: "Original",
-            isEncrypted: false,
-            isPublic: true,
-            isDirect: false,
-            topic: nil,
-            isInvited: false,
-            unreadCount: 0
-        )]
-        await appState.handleSyncUpdate()
-        #expect(appState.rooms.first?.displayName == "Original")
-
-        // Server changes the room name; next sync tick should reflect it.
-        mock.roomsResult = [RoomInfo(
-            id: "!room:example.com",
-            displayName: "Renamed",
-            isEncrypted: false,
-            isPublic: true,
-            isDirect: false,
-            topic: nil,
-            isInvited: false,
-            unreadCount: 0
-        )]
-
-        await appState.handleSyncUpdate()
-
-        #expect(appState.rooms.first?.displayName == "Renamed")
-    }
-
     @Test("Sync update does not touch the message array (timeline owns it)")
     mutating func syncUpdateLeavesMessagesToTimeline() async {
         // Messages are driven exclusively by timeline snapshots now; a sync
@@ -1068,37 +940,7 @@ struct AppStateTests {
         #expect(mock.setRoomTopicCalls[0].topic == "")
     }
 
-    @Test("Room settings changes from sync propagate to rooms list")
-    mutating func roomSettingsPropagateViaSync() async {
-        let roomId = "!room:example.com"
-        appState.rooms = [
-            RoomInfo(id: roomId, displayName: "Before", isEncrypted: false, isPublic: false, isDirect: false,
-                     topic: "Before topic", isInvited: false, unreadCount: 0)
-        ]
-        // Simulate the server reflecting a rename + topic change in the next sync.
-        mock.roomsResult = [
-            RoomInfo(id: roomId, displayName: "After", isEncrypted: false, isPublic: false, isDirect: false,
-                     topic: "After topic", isInvited: false, unreadCount: 0)
-        ]
-
-        await appState.handleSyncUpdate()
-
-        #expect(appState.rooms[0].displayName == "After")
-        #expect(appState.rooms[0].topic == "After topic")
-    }
-
     // MARK: - Power Levels & Moderation
-
-    @Test("setMemberPowerLevel forwards to the client with the selected room")
-    mutating func setMemberPowerLevelForwards() async {
-        await appState.setMemberPowerLevel(userId: "@bob:example.com", level: 50)
-
-        #expect(mock.setUserPowerLevelCalls.count == 1)
-        #expect(mock.setUserPowerLevelCalls[0].roomId == "!room:example.com")
-        #expect(mock.setUserPowerLevelCalls[0].userId == "@bob:example.com")
-        #expect(mock.setUserPowerLevelCalls[0].level == 50)
-        #expect(appState.errorMessage == nil)
-    }
 
     @Test("setMemberPowerLevel surfaces errors")
     mutating func setMemberPowerLevelSurfacesErrors() async {
@@ -1109,26 +951,6 @@ struct AppStateTests {
         #expect(appState.errorMessage != nil)
     }
 
-    @Test("kickMember calls client with reason")
-    mutating func kickMemberCallsClient() async {
-        await appState.kickMember(userId: "@bob:example.com", reason: "spam")
-
-        #expect(mock.kickUserCalls.count == 1)
-        #expect(mock.kickUserCalls[0].roomId == "!room:example.com")
-        #expect(mock.kickUserCalls[0].userId == "@bob:example.com")
-        #expect(mock.kickUserCalls[0].reason == "spam")
-    }
-
-    @Test("banMember forwards to the client")
-    mutating func banMemberForwards() async {
-        await appState.banMember(userId: "@bob:example.com")
-
-        #expect(mock.banUserCalls.count == 1)
-        #expect(mock.banUserCalls[0].userId == "@bob:example.com")
-        #expect(mock.banUserCalls[0].reason == nil)
-        #expect(appState.errorMessage == nil)
-    }
-
     @Test("banMember surfaces errors")
     mutating func banMemberSurfacesErrors() async {
         mock.banUserError = ParlotteError.Room(message: "denied")
@@ -1136,14 +958,6 @@ struct AppStateTests {
         await appState.banMember(userId: "@bob:example.com")
 
         #expect(appState.errorMessage != nil)
-    }
-
-    @Test("unbanMember calls client")
-    mutating func unbanMemberCallsClient() async {
-        await appState.unbanMember(userId: "@bob:example.com")
-
-        #expect(mock.unbanUserCalls.count == 1)
-        #expect(mock.unbanUserCalls[0].userId == "@bob:example.com")
     }
 
     @Test("Moderation actions are no-ops with no selected room")
@@ -1162,14 +976,6 @@ struct AppStateTests {
     }
 
     // MARK: - Recovery
-
-    @Test("refreshRecoveryState pulls current state from the client")
-    mutating func refreshRecoveryStateSyncsValue() async {
-        mock.recoveryStateResult = .enabled
-        await appState.refreshRecoveryState()
-        #expect(appState.recoveryState == .enabled)
-        #expect(mock.recoveryStateCalls == 1)
-    }
 
     @Test("enableRecovery stores the returned key and refreshes state")
     mutating func enableRecoverySurfacesKey() async {
@@ -1206,18 +1012,6 @@ struct AppStateTests {
 
         #expect(mock.disableRecoveryCalls == 1)
         #expect(appState.recoveryState == .disabled)
-    }
-
-    @Test("recover passes the key to the client and reports acceptance")
-    mutating func recoverForwardsKey() async {
-        mock.recoveryStateResult = .enabled
-
-        let accepted = await appState.recover(recoveryKey: "Es Tb USER ENTERED KEY")
-
-        #expect(accepted == true)
-        #expect(mock.recoverCalls == ["Es Tb USER ENTERED KEY"])
-        #expect(appState.recoveryState == .enabled)
-        #expect(appState.isPromptingRecoveryEntry == false)
     }
 
     @Test("recover reports rejection and sets an error on a bad key")
