@@ -78,7 +78,7 @@ jobs:
       # macOS runners have no Docker, so Synapse runs natively (same version
       # and test config as tests/integration/docker-compose.yml).
       - name: Set up Python for Synapse
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.15"
 
