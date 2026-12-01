@@ -83,7 +83,7 @@ jobs:
           python-version: "3.15"
 
       - name: Cache Synapse install
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.SYNAPSE_DIR }}/venv
           key: synapse-venv-${{ runner.os }}-py3.12-${{ hashFiles('tests/integration/docker-compose.yml') }}
