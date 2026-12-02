@@ -153,6 +153,12 @@ enum DebugCommands {
             await s.deleteMessage(eventId: target.eventId)
             return ["eventId": target.eventId]
         },
+        "report": Command(args: "event|match|index [reason] [room]", help: "Report a message to the homeserver admins") { a, s in
+            try await selectIfGiven(a, s)
+            let target = try await resolveMessage(a, s)
+            await s.reportMessage(eventId: target.eventId, reason: a.optString("reason") ?? "")
+            return ["eventId": target.eventId]
+        },
         "react": Command(args: "key event|match|index [room]", help: "Toggle a reaction on a message") { a, s in
             try await selectIfGiven(a, s)
             let target = try await resolveMessage(a, s)

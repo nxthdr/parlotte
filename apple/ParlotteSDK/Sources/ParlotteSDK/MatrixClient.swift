@@ -162,6 +162,13 @@ public actor MatrixClient {
         }.value
     }
 
+    public func reportContent(roomId: String, eventId: String, reason: String?) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.reportContent(roomId: roomId, eventId: eventId, reason: reason)
+        }.value
+    }
+
     public func sendReaction(roomId: String, eventId: String, key: String) async throws -> String {
         let ffi = self.ffi
         return try await runBlocking {

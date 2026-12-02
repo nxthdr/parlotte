@@ -126,26 +126,38 @@ After signing in you'll see the room "Parlotte Demo" with sample messages.
 You can send messages, react, reply, edit, delete, attach images and files,
 and create new rooms.
 
-Because this is a new device, the app may ask you to verify it or enter a
-recovery key to unlock older end-to-end encrypted messages. Recovery key:
+The demo messages are end-to-end encrypted. Because this is a new device,
+the app asks you to verify it or enter the account's recovery key; enter
+this key to read them (otherwise they show as "Unable to decrypt"; new
+messages work either way):
 <RECOVERY KEY>
-Skipping it is fine; new messages work either way.
 
 The app collects no data: messages go only to the homeserver the user picks.
-Users can ignore (block) other users from the room member list.
+Users can report any message (flag button when hovering it) to the
+homeserver's administrators, optionally ignoring (blocking) its sender at the
+same time; users can also be ignored from the room member list. To try it,
+open the "Matrix.org (Official Account)" room (a message from matrix.org's
+server account), hover the message and click the flag button.
 
 --------------------------------------------------------------------------------
 DEMO ACCOUNT SETUP (one-time, before submitting)
 --------------------------------------------------------------------------------
 1. Register @parlotte-review:matrix.org at https://app.element.io (captcha +
    email; use an address you control so the password can be reset).
+   Element creates the account's crypto identity at registration, so set up
+   recovery there too: Settings → Encryption → Set up recovery → copy the key.
+   (Parlotte's own enable_recovery would need matrix.org's browser approval
+   to replace that identity.)
 2. Seed it with the real app (DEBUG build, headless):
-     printf %s 'PASSWORD' > ~/.parlotte-review && chmod 600 ~/.parlotte-review
+     read -s pw; printf %s "$pw" > ~/.parlotte-review; chmod 600 ~/.parlotte-review
      export PARLOTTE_HOMESERVER=https://matrix-client.matrix.org
      scripts/pctl launch review --fresh
      scripts/pctl login review parlotte-review "$(cat ~/.parlotte-review)"
+     scripts/pctl cmd review recover key="<RECOVERY KEY>"   # backs up room keys
      scripts/pctl cmd review create_room name="Parlotte Demo"
-     scripts/pctl cmd review send_message body="Welcome to Parlotte 👋"
-     scripts/pctl cmd review enable_recovery      # → recovery key for the notes
-     scripts/pctl stop review
+     scripts/pctl cmd review send_message room=<roomId> body="Welcome to Parlotte 👋"
+     scripts/pctl cmd review logout && scripts/pctl stop review
+   Check it like a reviewer: a second --fresh profile, login, recover,
+   select_room "Parlotte Demo" → the messages must decrypt.
 3. Paste the recovery key into the notes above (in App Store Connect only).
+4. After approval, change the password (and update App Store Connect).

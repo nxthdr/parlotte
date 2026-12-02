@@ -1024,6 +1024,43 @@ impl ParlotteClient {
         })
     }
 
+    /// Report a message to the homeserver's administrators (spec
+    /// `POST /rooms/{roomId}/report/{eventId}`). App Store guideline 1.2
+    /// requires apps with user-generated content to offer this.
+    pub fn report_content(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        reason: Option<String>,
+    ) -> Result<()> {
+        use matrix_sdk::ruma::EventId;
+
+        let client = self.client();
+        self.runtime.block_on_large_stack(async {
+            let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
+                message: format!("invalid room ID: {e}"),
+            })?;
+            let event_id = EventId::parse(event_id).map_err(|e| ParlotteError::Room {
+                message: format!("invalid event ID: {e}"),
+            })?;
+            let room = client
+                .get_room(room_id)
+                .ok_or_else(|| ParlotteError::Room {
+                    message: format!("room {room_id} not found"),
+                })?;
+            let reason = reason
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty());
+
+            room.report_content(event_id, reason)
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to report message: {e}"),
+                })?;
+            Ok(())
+        })
+    }
+
     /// Send a reaction (emoji) on a message. Returns the reaction event ID.
     pub fn send_reaction(&self, room_id: &str, event_id: &str, key: &str) -> Result<String> {
         use matrix_sdk::ruma::events::reaction::ReactionEventContent;
@@ -2690,6 +2727,10 @@ mod tests {
             ),
             ("edit_message", op(|c, r| c.edit_message(r, EVENT, "new"))),
             ("redact_message", op(|c, r| c.redact_message(r, EVENT))),
+            (
+                "report_content",
+                op(|c, r| c.report_content(r, EVENT, None)),
+            ),
             ("send_reaction", op(|c, r| c.send_reaction(r, EVENT, "👍"))),
             ("redact_reaction", op(|c, r| c.redact_reaction(r, EVENT))),
             ("invite_user", op(|c, r| c.invite_user(r, USER))),
@@ -2762,10 +2803,16 @@ mod tests {
 
         // The event ID is validated before the room lookup, so this fails on
         // the event ID even though the room is also unknown.
-        let event: Vec<(&str, Op)> = vec![(
-            "send_reaction event",
-            op(|c, e| c.send_reaction("!room:example.com", e, "👍")),
-        )];
+        let event: Vec<(&str, Op)> = vec![
+            (
+                "send_reaction event",
+                op(|c, e| c.send_reaction("!room:example.com", e, "👍")),
+            ),
+            (
+                "report_content event",
+                op(|c, e| c.report_content("!room:example.com", e, None)),
+            ),
+        ];
         check_all(event, "bad-event", |_| true, "invalid event ID");
 
         let mxc: Vec<(&str, Op)> = vec![("download_media", op(|c, u| c.download_media(u)))];

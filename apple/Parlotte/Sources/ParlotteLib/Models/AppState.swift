@@ -938,6 +938,21 @@ public final class AppState {
         }
     }
 
+    /// Report a message to the homeserver's administrators. Returns whether
+    /// the report went through, so the UI can confirm it; on failure the
+    /// error is surfaced like any other.
+    @discardableResult
+    public func reportMessage(eventId: String, reason: String) async -> Bool {
+        guard let client, let roomId = selectedRoomId, !eventId.isEmpty else { return false }
+        do {
+            try await client.reportContent(roomId: roomId, eventId: eventId, reason: reason)
+            return true
+        } catch {
+            errorMessage = error.displayMessage
+            return false
+        }
+    }
+
     public func sendReadReceipt(roomId: String) async {
         guard let client else { return }
         // Skip local echoes (no event ID yet) and de-dupe: timeline snapshots

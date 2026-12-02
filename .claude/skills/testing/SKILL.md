@@ -12,7 +12,7 @@ for logic that has no server-observable effect.
 
 | Need | Tool | Time |
 |---|---|---|
-| Regression check of all user flows | `make e2e` (14 scenarios, real headless apps) | ~25 s |
+| Regression check of all user flows | `make e2e` (15 scenarios, real headless apps) | ~25 s |
 | Does feature X work for real users? | `pctl` scenario (two instances + Synapse) | seconds |
 | What does it look like? | `pctl shot` → `Read` the PNG | ~60 ms |
 | Real clicks / keystrokes through the view layer | `ax-inspect` (visible instance) | ~0.5 s |
@@ -66,6 +66,7 @@ pctl cmd bob react room=General match=hi key=👍     # match= newest message co
 pctl cmd bob reply match=hi body="hello back"      # or event=$id / index=-1
 pctl cmd alice edit match=hi body="hi (edited)"
 pctl cmd alice delete index=-1
+pctl cmd bob report match=spam reason="spam"       # to the homeserver admins
 pctl cmd alice send_file path=/abs/path/image.png
 pctl cmd alice create_dm user=@bob:parlotte.test
 pctl cmd alice enable_recovery                     # returns recoveryKey

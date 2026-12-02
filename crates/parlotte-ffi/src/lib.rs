@@ -759,6 +759,15 @@ impl ParlotteClientFFI {
         Ok(self.inner.redact_message(&room_id, &event_id)?)
     }
 
+    pub fn report_content(
+        &self,
+        room_id: String,
+        event_id: String,
+        reason: Option<String>,
+    ) -> Result<(), ParlotteError> {
+        Ok(self.inner.report_content(&room_id, &event_id, reason)?)
+    }
+
     pub fn send_reaction(
         &self,
         room_id: String,

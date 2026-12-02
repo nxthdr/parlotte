@@ -86,6 +86,7 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     /// Per-method errors — take precedence over shouldThrow.
     var editMessageError: Error?
     var redactMessageError: Error?
+    var reportContentError: Error?
     var sendReactionResult: String = "$reaction:example.com"
     var sendTypingNoticeError: Error?
     var sendAttachmentError: Error?
@@ -154,6 +155,10 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     func editMessage(roomId: String, eventId: String, newBody: String) async throws {
         try errorFor(editMessageError)
         editMessageCalls.append((roomId, eventId, newBody))
+    }
+
+    func reportContent(roomId: String, eventId: String, reason: String?) async throws {
+        try errorFor(reportContentError)
     }
 
     func redactMessage(roomId: String, eventId: String) async throws {

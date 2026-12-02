@@ -440,6 +440,9 @@ struct MessageBubble: View {
     @State private var isHovered = false
     @State private var showDeleteConfirm = false
     @State private var showReactionPicker = false
+    @State private var showReport = false
+    @State private var reportReason = ""
+    @State private var showReportSent = false
 
     private var senderName: String {
         let userId = message.sender
@@ -573,6 +576,31 @@ struct MessageBubble: View {
         } message: {
             Text("Are you sure you want to delete this message?")
         }
+        // App Store guideline 1.2: users must be able to report objectionable
+        // content (and block its author) from where they see it.
+        .alert("Report Message", isPresented: $showReport) {
+            TextField("Reason (optional)", text: $reportReason)
+            Button("Report") { report(andIgnore: false) }
+            Button("Report and Ignore \(senderName)", role: .destructive) { report(andIgnore: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The report goes to your homeserver's administrators.")
+        }
+        .alert("Message Reported", isPresented: $showReportSent) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Thanks. Your homeserver's administrators will review it.")
+        }
+    }
+
+    private func report(andIgnore: Bool) {
+        let reason = reportReason
+        reportReason = ""
+        Task {
+            guard await appState.reportMessage(eventId: message.eventId, reason: reason) else { return }
+            if andIgnore { await appState.ignoreUser(userId: message.sender) }
+            showReportSent = true
+        }
     }
 
     @ViewBuilder
@@ -615,6 +643,13 @@ struct MessageBubble: View {
                 }
                 .buttonStyle(.plain)
                 .help("Delete")
+            } else if !message.eventId.isEmpty {
+                Button { showReport = true } label: {
+                    Image(systemName: "flag")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help("Report")
             }
         }
         .padding(.horizontal, Spacing.sm)

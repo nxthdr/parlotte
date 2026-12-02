@@ -24,6 +24,7 @@ public protocol MatrixClientProtocol: Sendable {
     func sendReply(roomId: String, eventId: String, body: String) async throws -> String
     func editMessage(roomId: String, eventId: String, newBody: String) async throws
     func redactMessage(roomId: String, eventId: String) async throws
+    func reportContent(roomId: String, eventId: String, reason: String?) async throws
     func sendReaction(roomId: String, eventId: String, key: String) async throws -> String
     func redactReaction(roomId: String, reactionEventId: String) async throws
     func sendReadReceipt(roomId: String, eventId: String) async throws

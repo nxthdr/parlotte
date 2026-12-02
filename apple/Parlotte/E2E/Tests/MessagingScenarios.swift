@@ -124,4 +124,18 @@ struct MessagingScenarios {
             try await bob.wait("messages.*.body", "contains", "my own words")
         }
     }
+
+    @Test("Reporting a message reaches the homeserver")
+    func reportMessage() async throws {
+        try await E2EWorld.run("report message") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Reports", owner: alice, member: bob)
+
+            try await alice.cmd("send_message", ["room": room, "body": "objectionable"])
+            try await bob.wait("messages.*.body", "contains", "objectionable")
+            // Synapse checks the event exists and the reporter can see it; a
+            // rejection surfaces as an app error, which fails the command.
+            try await bob.cmd("report", ["match": "objectionable", "reason": "spam"])
+        }
+    }
 }
