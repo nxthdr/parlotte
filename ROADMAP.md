@@ -79,7 +79,7 @@ in the code, CLAUDE.md and git history.
 - [x] App icon, name, screenshots, listing copy, support and privacy pages
 - [x] Privacy manifest, sandbox, signing, export compliance
 - [x] Apple-Silicon-only stripped build
-- [x] TestFlight builds (latest: 15)
+- [x] TestFlight builds (latest: 16)
 - [x] App Review notes and demo-account setup (`branding/app-store/copy.txt`)
 - [x] Demo account seeded (matrix.org)
 - [ ] Submitted for App Store review

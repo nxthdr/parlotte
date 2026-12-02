@@ -32,7 +32,9 @@ settings:
     # first-section header no longer clipped on launch. 15 = recovery and
     # decryption-retry fixes, relaunch stall fix, ignore no longer blanks the
     # timeline, FFI calls on a large-stack thread (fixes a stack-overflow crash).
-    CURRENT_PROJECT_VERSION: "15"
+    # 16 = report messages to the homeserver (flag button, optional reason,
+    # "Report and Ignore").
+    CURRENT_PROJECT_VERSION: "16"
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
     # Apple Silicon only. The statically-linked Rust core is large, so shipping
