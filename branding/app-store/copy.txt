@@ -97,10 +97,55 @@ User-generated content:  YES — messaging with other users
 --------------------------------------------------------------------------------
 EXPORT COMPLIANCE
 --------------------------------------------------------------------------------
-Uses encryption: YES (end-to-end E2EE via Olm/Megolm)
-Qualifies for ITSAppUsesNonExemptEncryption=false exemption? NO — we use
-proprietary-style E2EE, not just HTTPS. Must file an annual self-classification
-with BIS (free, online). Most open-source crypto qualifies under ENC/741.17(b)(3).
+ITSAppUsesNonExemptEncryption = false (set in project.yml): standard, published
+algorithms in a mass-market open-source app. Reasoning in COMPLIANCE.md.
+App Store Connect won't ask the encryption questions per build.
 
-Action: add `ITSAppUsesNonExemptEncryption = YES` to Info.plist and submit
-the self-classification report at https://www.bis.doc.gov/ once live.
+--------------------------------------------------------------------------------
+APP REVIEW INFORMATION (App Store Connect → Version → App Review Information)
+--------------------------------------------------------------------------------
+Sign-in required: YES
+User name:  parlotte-review          (matrix.org account)
+Password:   <only in App Store Connect — never commit it>
+
+Contact: your name / phone / email (ASC fields, not in this file).
+
+Notes (max 4000 chars) — paste as-is, fill the recovery key:
+
+Parlotte is a client for Matrix, an open, federated messaging network. It
+needs an account on a Matrix homeserver; we created a demo account on the
+public matrix.org server.
+
+To sign in:
+1. Launch Parlotte. The homeserver field is pre-filled with
+   https://matrix-client.matrix.org (matrix.org's server); keep it.
+2. User name: parlotte-review   Password: (see the Password field above).
+3. Click "Login with Password".
+
+After signing in you'll see the room "Parlotte Demo" with sample messages.
+You can send messages, react, reply, edit, delete, attach images and files,
+and create new rooms.
+
+Because this is a new device, the app may ask you to verify it or enter a
+recovery key to unlock older end-to-end encrypted messages. Recovery key:
+<RECOVERY KEY>
+Skipping it is fine; new messages work either way.
+
+The app collects no data: messages go only to the homeserver the user picks.
+Users can ignore (block) other users from the room member list.
+
+--------------------------------------------------------------------------------
+DEMO ACCOUNT SETUP (one-time, before submitting)
+--------------------------------------------------------------------------------
+1. Register @parlotte-review:matrix.org at https://app.element.io (captcha +
+   email; use an address you control so the password can be reset).
+2. Seed it with the real app (DEBUG build, headless):
+     printf %s 'PASSWORD' > ~/.parlotte-review && chmod 600 ~/.parlotte-review
+     export PARLOTTE_HOMESERVER=https://matrix-client.matrix.org
+     scripts/pctl launch review --fresh
+     scripts/pctl login review parlotte-review "$(cat ~/.parlotte-review)"
+     scripts/pctl cmd review create_room name="Parlotte Demo"
+     scripts/pctl cmd review send_message body="Welcome to Parlotte 👋"
+     scripts/pctl cmd review enable_recovery      # → recovery key for the notes
+     scripts/pctl stop review
+3. Paste the recovery key into the notes above (in App Store Connect only).

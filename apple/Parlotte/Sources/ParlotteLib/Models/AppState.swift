@@ -211,7 +211,14 @@ public final class AppState {
         return typingUsers[roomId] ?? []
     }
 
+    /// Pre-filled on the login screen. Shipping builds point at matrix.org's
+    /// client API (the core has no .well-known discovery, so not `matrix.org`);
+    /// DEBUG builds at the local test Synapse that pctl/e2e use.
+    #if DEBUG
     public var homeserverURL = "http://localhost:8008"
+    #else
+    public var homeserverURL = "https://matrix-client.matrix.org"
+    #endif
     public var username = ""
     public var password = ""
 

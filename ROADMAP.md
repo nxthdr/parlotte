@@ -167,4 +167,7 @@
 - [x] Apple-Silicon-only (`arm64`) stripped build via `scripts/build-apple.sh` (`archive.sh` forces `ARCHS=arm64`); archive + signed `.pkg` export validated end-to-end
 - [x] Export compliance declared (`ITSAppUsesNonExemptEncryption = false`; exemption basis in `COMPLIANCE.md`)
 - [x] First TestFlight build uploaded and verified by internal testers
+- [x] Release builds pre-fill matrix.org's homeserver (`https://matrix-client.matrix.org`) instead of the dev `localhost:8008` (shipped in build 15)
+- [x] App Review notes + demo-account setup drafted (`branding/app-store/copy.txt`); EU DSA declared as non-trader (free app)
+- [ ] Report content (Apple guideline 1.2: UGC apps must let users report objectionable content, not just block users)
 - [ ] App Store product page complete + submitted for review (demo Matrix account in App Review notes)
