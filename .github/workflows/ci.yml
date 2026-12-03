@@ -81,7 +81,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           # Synapse supports Python <= 3.13 (Renovate is capped in renovate.json).
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Cache Synapse install
         uses: actions/cache@v6
