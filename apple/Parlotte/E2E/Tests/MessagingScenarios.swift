@@ -59,6 +59,10 @@ struct MessagingScenarios {
     func scrollPosition() async throws {
         try await E2EWorld.run("scroll position") { w in
             let (alice, bob) = try await w.pair()
+            // The same size on every screen (CI's is small): a click below
+            // depends on it.
+            let size = try await alice.cmd("resize_window", ["width": 1100, "height": 600])
+            try #require(size["height"] as? Int == 600)
             let room = try await w.sharedRoom("Long", owner: alice, member: bob)
             let other = try #require(try await alice.cmd("create_room", ["name": "Other"])["roomId"] as? String)
             let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
@@ -97,7 +101,7 @@ struct MessagingScenarios {
             // So does the button in the list's corner, and from there new
             // messages are followed again.
             _ = try await scroll(alice, to: "top")
-            try await alice.cmd("click", ["x": 1067, "y": 647])
+            try await alice.cmd("click", ["x": 1067, "y": 496])
             try await settlesAtBottom(alice)
             try await bob.cmd("send_message", ["body": "after \(long)"])
             try await alice.wait("messages.-1.body", "contains", "after")
