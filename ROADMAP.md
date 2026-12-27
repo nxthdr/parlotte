@@ -28,6 +28,7 @@ in the code, CLAUDE.md and git history.
 - [x] Send and receive messages, history on scroll
 - [x] Rooms open on the last message; the reading position holds while history loads
 - [x] Smooth scrolling while a page of history loads (messages are added one per frame; far-off ones aren't drawn)
+- [x] No scroll bar in the message list: it shrank with every page of history loaded
 - [x] Edit, delete, reply, reactions, typing indicators
 - [x] Rich text rendering (sanitised HTML, native renderer)
 - [x] Images and files (send, display, download)

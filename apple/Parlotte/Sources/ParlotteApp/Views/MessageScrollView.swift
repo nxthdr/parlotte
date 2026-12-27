@@ -58,6 +58,10 @@ struct MessageScrollView<Content: View>: View {
             // chat app) instead of clustering at the top with a big empty gap
             // below. Longer conversations still open scrolled to the latest.
             .defaultScrollAnchor(.bottom)
+            // The bar can only show the history loaded so far, so it would shrink
+            // and jump back with every page: scrolling up seemed to lead nowhere.
+            // `.hidden` isn't enough, macOS still shows it with a mouse attached.
+            .scrollIndicators(.never)
             // Clip scroll content to the view's bounds. Without this the last
             // message can draw past the bottom edge onto the sibling typing
             // indicator below it ("bob is typing…" overlapping the message).
