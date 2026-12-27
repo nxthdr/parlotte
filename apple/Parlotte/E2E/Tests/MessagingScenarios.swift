@@ -112,7 +112,7 @@ struct MessagingScenarios {
             let room = try #require(try await alice.cmd("create_room", ["name": "History"])["roomId"] as? String)
             try await alice.open(room)
             let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
-            for i in 1...80 {
+            for i in 1...160 {
                 try await alice.cmd("send_message", ["room": room, "body": i % 4 == 0 ? "\(i) \(long)" : "message \(i)"])
             }
             try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
@@ -123,16 +123,36 @@ struct MessagingScenarios {
                 try await alice.restart()
                 try await alice.wait("rooms.*.id", "contains", room)
                 try await alice.open(room)
-                try await alice.wait("messages.-1.body", "contains", "80 ")
+                try await alice.wait("messages.-1.body", "contains", "160 ")
                 try await settlesAtBottom(alice)
-                let count = try #require(try await alice.int("messages.#"))
-                try #require(count < 80)
 
-                // Pages land mid-gesture. The list must go exactly where the
-                // fingers send it: a jump shows up as movement nobody asked for.
-                for _ in 1...4 { try await flickMovesOnlyWithTheFingers(alice) }
+                // At rest, the app gets history ready ahead of the reader.
+                try await eventually("history to be ready above the reader") {
+                    try await scroll(alice).scrollable > 1500
+                }
+                let count = try #require(try await alice.int("messages.#"))
+                try #require(count < 160)
+
+                // Pages can still land mid-gesture. The list must go exactly
+                // where the fingers send it: a jump shows up as movement
+                // nobody asked for.
+                async let page = alice.cmd("load_older")
+                try await flickMovesOnlyWithTheFingers(alice)
+                _ = try await page
                 try #require(try #require(try await alice.int("messages.#")) > count)
+                try await flickMovesOnlyWithTheFingers(alice)
             }
+
+            // Scrolling hard without a pause must not hit the top of what's
+            // loaded: macOS ends the scroll there.
+            try await alice.restart()
+            try await alice.wait("rooms.*.id", "contains", room)
+            try await alice.open(room)
+            try await settlesAtBottom(alice)
+            let samples = try #require(try await alice.cmd("flick", ["speed": 3, "times": 2])["samples"] as? [[String: Int]])
+            let (first, last) = (try #require(samples.first), try #require(samples.last))
+            let moved = try #require(last["fromBottom"]) - (try #require(first["fromBottom"]))
+            try #require(abs(try #require(last["sent"]) - moved) <= 2)
         }
     }
 

@@ -1875,6 +1875,9 @@ private final class TimelineUpdateHandler: ParlotteTimelineListener, @unchecked 
     }
 
     func onTimelineUpdate(messages: [MessageInfo]) {
+        // Still on the SDK's thread: have formatted bodies ready, so the main
+        // thread doesn't convert a whole page of them while laying it out.
+        for message in messages { _ = MessageRenderCache.attributedString(for: message.formattedBody) }
         Task { @MainActor [weak appState, roomId] in
             appState?.handleTimelineUpdate(roomId: roomId, messages: messages)
         }

@@ -11,7 +11,8 @@ enum DebugScroll {
     /// distance asked for so far; `fromBottom` is where the list really is.
     /// Whatever happens above the reader, `fromBottom` must only ever grow by
     /// what the fingers asked for.
-    static func flickUp(_ list: NSScrollView) async throws -> [[String: Int]] {
+    /// `times` flicks follow each other without a pause.
+    static func flickUp(_ list: NSScrollView, speed scale: Double, times: Int) async throws -> [[String: Int]] {
         var samples: [[String: Int]] = []
         var sent = 0
         let start = ContinuousClock.now
@@ -35,13 +36,16 @@ enum DebugScroll {
         while speed >= 1 { deltas.append(Int(speed)); speed *= 0.95 }
 
         // CGScrollPhase: 1 began, 2 changed, 4 ended.
-        for (i, delta) in deltas.enumerated() {
-            sent += delta
-            post(delta, phase: i == 0 ? 1 : 2, to: list)
-            try await frame()
-            sample()
+        for _ in 0..<times {
+            for (i, base) in deltas.enumerated() {
+                let delta = Int(Double(base) * scale)
+                sent += delta
+                post(delta, phase: i == 0 ? 1 : 2, to: list)
+                try await frame()
+                sample()
+            }
+            post(0, phase: 4, to: list)
         }
-        post(0, phase: 4, to: list)
         for _ in 0..<60 {
             try await frame()
             sample()

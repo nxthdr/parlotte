@@ -198,11 +198,13 @@ enum DebugCommands {
                 "scrollable": Int(maxY().rounded()),
             ]
         },
-        "flick": Command(args: "", help: "Flick the message list up like a trackpad; returns per-frame positions") { _, _ in
+        "flick": Command(args: "[speed=1] [times=1]", help: "Flick the message list up like a trackpad; returns per-frame positions") { a, _ in
             guard let list = DebugScreenshot.messageScrollView() else {
                 throw DebugError.failed("no message list on screen")
             }
-            return ["samples": try await DebugScroll.flickUp(list)]
+            return ["samples": try await DebugScroll.flickUp(
+                list, speed: Double(try a.optInt("speed") ?? 1), times: Int(try a.optInt("times") ?? 1)
+            )]
         },
         "click": Command(args: "x y", help: "Click in the main window, in points from its top left (as in a 1x screenshot)") { a, _ in
             guard let window = DebugScreenshot.mainWindow(), let content = window.contentView else {

@@ -263,12 +263,7 @@ struct RoomDetailView: View {
         return MessageScrollView(
             lastItemId: visible.last?.itemId,
             lastItemIsOwn: visible.last.map { $0.sender == appState.loggedInUserId } ?? false,
-            onScrollToTop: {
-                if appState.hasMoreMessages && !appState.isLoadingMoreMessages {
-                    Task { await appState.loadMoreMessages() }
-                }
-            },
-            fill: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil
+            loadOlder: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 // Constant height, and kept once everything is loaded: a change
@@ -328,26 +323,28 @@ struct RoomDetailView: View {
                         return prevDay == thisDay
                     }()
 
-                    MessageBubble(
-                        message: message,
-                        isOwnMessage: message.sender == appState.loggedInUserId,
-                        isGrouped: isGrouped,
-                        repliedMessage: message.repliedToEventId.flatMap { replyId in
-                            visible.first { $0.eventId == replyId }
-                        },
-                        onReply: {
-                            replyingTo = message
-                        },
-                        onEdit: { newBody in
-                            Task { await appState.editMessage(eventId: message.eventId, newBody: newBody) }
-                        },
-                        onDelete: {
-                            Task { await appState.deleteMessage(eventId: message.eventId) }
-                        },
-                        onReact: { key in
-                            Task { await appState.toggleReaction(eventId: message.eventId, key: key) }
-                        }
-                    )
+                    BuiltWhenNear(message: message) {
+                        MessageBubble(
+                            message: message,
+                            isOwnMessage: message.sender == appState.loggedInUserId,
+                            isGrouped: isGrouped,
+                            repliedMessage: message.repliedToEventId.flatMap { replyId in
+                                visible.first { $0.eventId == replyId }
+                            },
+                            onReply: {
+                                replyingTo = message
+                            },
+                            onEdit: { newBody in
+                                Task { await appState.editMessage(eventId: message.eventId, newBody: newBody) }
+                            },
+                            onDelete: {
+                                Task { await appState.deleteMessage(eventId: message.eventId) }
+                            },
+                            onReact: { key in
+                                Task { await appState.toggleReaction(eventId: message.eventId, key: key) }
+                            }
+                        )
+                    }
                     .messageRow(id: message.itemId)
                 }
 

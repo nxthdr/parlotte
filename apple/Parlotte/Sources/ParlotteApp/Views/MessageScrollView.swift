@@ -10,33 +10,33 @@ import SwiftUI
 ///    up, so rooms opened short of their last message.
 /// 2. **Hold the reading position** in scrollback while content above changes
 ///    height: `ScrollHold`.
-/// 3. **Fill the window**: a list too short to scroll can't ask for more by
-///    being scrolled, so history loads until it fills the viewport.
-/// 4. **Load-older detection**: scrolling up within a viewport of the top
-///    fires `onScrollToTop`, so history is usually there before the user
-///    reaches it. It fires on every such scroll; the callee ignores calls
-///    while a load is running or when there is nothing left to load.
+/// 3. **Load ahead while the list is still.** Showing a page of history takes
+///    a few frames, which is only noticeable mid-scroll. So whenever the list
+///    rests with less than a few viewports above, `loadOlder` runs until there
+///    is enough. This also fills the window when a room's latest events
+///    include few messages, and there is nothing to scroll.
+/// 4. **Load while scrolling** when the reader uses up much of that without
+///    pausing. It costs a few frames, but reaching the top before the page is
+///    there is worse: macOS ends the scroll, and the reader has to start over.
 struct MessageScrollView<Content: View>: View {
     let lastItemId: String?
     /// Whether the last item is the user's own: sending jumps to the bottom
     /// even from scrollback.
     let lastItemIsOwn: Bool
     let content: Content
-    let onScrollToTop: (() -> Void)?
-    /// Loads one page, returning whether that worked. `nil`: nothing to load.
-    let fill: (() async -> Bool)?
+    /// Loads one page, returning whether that worked; does nothing while
+    /// another one is loading. `nil`: there is nothing to load.
+    let loadOlder: (() async -> Bool)?
 
     init(
         lastItemId: String?,
         lastItemIsOwn: Bool = false,
-        onScrollToTop: (() -> Void)? = nil,
-        fill: (() async -> Bool)? = nil,
+        loadOlder: (() async -> Bool)? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.lastItemId = lastItemId
         self.lastItemIsOwn = lastItemIsOwn
-        self.onScrollToTop = onScrollToTop
-        self.fill = fill
+        self.loadOlder = loadOlder
         self.content = content()
     }
 
@@ -47,7 +47,14 @@ struct MessageScrollView<Content: View>: View {
     @State private var isPinned = true
     /// Scrolled up far enough to offer a way back.
     @State private var isAway = false
-    @State private var isTooShort = false
+    @State private var isScrolling = false
+    @State private var isLowOnHistory = false
+
+    /// How much history to have ready above the reader, in viewports: what to
+    /// load up to while the list is still, and when not to wait for that. The
+    /// gap keeps loads out of ordinary scrolling.
+    private static var viewportsAhead: CGFloat { 5 }
+    private static var viewportsAheadWhileScrolling: CGFloat { 3 }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -85,8 +92,9 @@ struct MessageScrollView<Content: View>: View {
                 isAway = new.distanceToBottom >= 200
                 // While a room opens, the offset can briefly lie past the end
                 // and then settle; that isn't the user scrolling up.
-                if old.distanceToBottom > -1, new.offset < old.offset, new.offset < new.viewportHeight {
-                    onScrollToTop?()
+                if old.distanceToBottom > -1, new.offset < old.offset,
+                   new.offset < new.viewportHeight * Self.viewportsAheadWhileScrolling {
+                    if let loadOlder { Task { await loadOlder() } }
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -97,17 +105,20 @@ struct MessageScrollView<Content: View>: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: isAway)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.containerSize.height > 0
-                    && geometry.contentSize.height <= geometry.containerSize.height
-            } action: { _, isTooShort in
-                self.isTooShort = isTooShort
+            .onScrollPhaseChange { _, phase in
+                isScrolling = phase.isScrolling
             }
-            .task(id: isTooShort && fill != nil) {
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let viewport = geometry.containerSize.height
+                return viewport > 0 && geometry.visibleRect.minY < viewport * Self.viewportsAhead
+            } action: { _, isLow in
+                isLowOnHistory = isLow
+            }
+            .task(id: isLowOnHistory && !isScrolling && loadOlder != nil) {
                 // One page may hold few messages, or none that are displayed.
-                while isTooShort, let fill, !Task.isCancelled {
-                    let loaded = await fill()
-                    try? await Task.sleep(for: loaded ? .milliseconds(100) : .seconds(3))
+                while isLowOnHistory, !isScrolling, let loadOlder, !Task.isCancelled {
+                    let loaded = await loadOlder()
+                    try? await Task.sleep(for: loaded ? .milliseconds(100) : .seconds(1))
                 }
             }
             .onChange(of: lastItemId) { _, _ in
