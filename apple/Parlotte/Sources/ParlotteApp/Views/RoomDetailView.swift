@@ -120,12 +120,13 @@ struct RoomDetailView: View {
             Divider()
                 .opacity(0.5)
 
-            // Message list. Pin it to the available height so the ScrollView
-            // is unambiguously the flexible element; without this it can take
-            // its (tall) content height in some layout passes and overflow,
-            // drawing message content over the sibling typing indicator below.
-            messageList
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Message list. It takes whatever space is left, as an overlay so
+            // that its content never takes part in sizing this stack: a stack
+            // asks each child for its size, and a ScrollView answers by
+            // measuring every message. It also can't overflow onto the typing
+            // indicator below.
+            Color.clear
+                .overlay { messageList }
 
             // Typing indicator. This row is ALWAYS present at a fixed height so
             // the message list's frame never changes when someone starts or
