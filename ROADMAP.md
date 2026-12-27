@@ -35,7 +35,7 @@ in the code, CLAUDE.md and git history.
 - [x] Pinned messages
 - [ ] Message search
 - [ ] URL previews (opt-in)
-- [ ] Reaction and read-receipt viewers
+- [x] Reaction and read-receipt viewers
 - [ ] Custom emoji and stickers
 - [x] Mention people with @ suggestions
 - [ ] Emoji autocomplete and slash commands

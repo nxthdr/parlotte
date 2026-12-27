@@ -250,6 +250,17 @@ enum DebugCommands {
             s.jumpDate = a.bool("close") ? nil : Date()
             return [:]
         },
+        "details": Command(args: "event|match|index|close=true [room]", help: "Open a message's details: who reacted, who read it") { a, s in
+            try await selectIfGiven(a, s)
+            s.detailsEventId = a.bool("close") ? nil : try await resolveMessage(a, s).eventId
+            return [:]
+        },
+        "set_active": Command(args: "active=true|false", help: "Act as if the app had (or lost) the focus; needed to send read receipts headless") { a, s in
+            let isActive = a.bool("active", default: true)
+            s.isAppActiveProvider = { isActive }
+            s.acknowledgeLatestMessage()
+            return [:]
+        },
         "pin": Command(args: "event|match|index [pinned=true] [room]", help: "Pin a message, or unpin it with pinned=false") { a, s in
             try await selectIfGiven(a, s)
             let target = try await resolveMessage(a, s)

@@ -289,6 +289,13 @@ struct RoomDetailView: View {
             JumpToDateView(date: appState.jumpDate ?? Date())
                 .environment(appState)
         }
+        .sheet(isPresented: Binding(
+            get: { appState.messageDetails != nil },
+            set: { if !$0 { appState.detailsEventId = nil } }
+        )) {
+            MessageDetailsView()
+                .environment(appState)
+        }
         .sheet(isPresented: Bindable(appState).isShowingPins) {
             PinnedMessagesView()
                 .environment(appState)
@@ -703,14 +710,21 @@ struct MessageBubble: View {
                     ReactionBar(
                         reactions: message.reactions,
                         currentUserId: appState.loggedInUserId ?? "",
-                        onToggle: onReact
+                        onToggle: onReact,
+                        onShowDetails: { appState.detailsEventId = message.eventId }
                     )
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.trailing, Layout.receiptGutter)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottomTrailing) {
+            if !message.readBy.isEmpty {
+                ReadReceiptsView(readBy: message.readBy) { appState.detailsEventId = message.eventId }
+            }
+        }
         .padding(.vertical, isGrouped ? Spacing.xxs : Spacing.xs)
         .padding(.horizontal, Spacing.xs)
         .contentShape(Rectangle())
@@ -789,6 +803,15 @@ struct MessageBubble: View {
                     showReactionPicker = false
                     onReact(key)
                 }
+            }
+
+            if !message.eventId.isEmpty {
+                Button { appState.detailsEventId = message.eventId } label: {
+                    Image(systemName: "info.circle")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help("Reactions and read receipts")
             }
 
             if appState.pins.canPin, !message.eventId.isEmpty {
@@ -939,29 +962,22 @@ private struct ReactionBar: View {
     let currentUserId: String
     let onToggle: (String) -> Void
 
-    private var grouped: [(key: String, count: Int, userReacted: Bool)] {
-        var dict: [String: (count: Int, userReacted: Bool)] = [:]
-        for r in reactions {
-            var entry = dict[r.key, default: (count: 0, userReacted: false)]
-            entry.count += 1
-            if r.sender == currentUserId { entry.userReacted = true }
-            dict[r.key] = entry
-        }
-        return dict.map { (key: $0.key, count: $0.value.count, userReacted: $0.value.userReacted) }
-            .sorted { $0.key < $1.key }
-    }
+    let onShowDetails: () -> Void
+    @Environment(AppState.self) private var appState
 
     var body: some View {
-        HStack(spacing: Spacing.xs) {
-            ForEach(grouped, id: \.key) { group in
+        FlowLayout(spacing: Spacing.xs) {
+            ForEach(MessageDetails.group(reactions, hidden: appState.ignoredUsers)) { group in
+                let userReacted = group.senders.contains(currentUserId)
                 Button {
                     onToggle(group.key)
                 } label: {
                     HStack(spacing: Spacing.xxs) {
                         Text(group.key)
                             .font(.system(size: 13))
-                        if group.count > 1 {
-                            Text("\(group.count)")
+                            .lineLimit(1)
+                        if group.senders.count > 1 {
+                            Text("\(group.senders.count)")
                                 .font(.system(size: 11))
                                 .foregroundStyle(AppColor.textSecondary)
                         }
@@ -970,16 +986,16 @@ private struct ReactionBar: View {
                     .padding(.vertical, Spacing.xxs)
                     .background(
                         Capsule()
-                            .fill(group.userReacted
-                                  ? AppColor.accent.opacity(0.15)
-                                  : AppColor.surfaceHover)
+                            .fill(userReacted ? AppColor.accent.opacity(0.15) : AppColor.surfaceHover)
                     )
                     .overlay(
                         Capsule()
-                            .strokeBorder(group.userReacted ? AppColor.accent.opacity(0.4) : AppColor.borderSubtle, lineWidth: 1)
+                            .strokeBorder(userReacted ? AppColor.accent.opacity(0.4) : AppColor.borderSubtle, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
+                .help(group.senders.map { $0 == currentUserId ? "You" : appState.shownName(for: $0) }.formatted(.list(type: .and)))
+                .contextMenu { Button("Who Reacted…", action: onShowDetails) }
             }
         }
     }

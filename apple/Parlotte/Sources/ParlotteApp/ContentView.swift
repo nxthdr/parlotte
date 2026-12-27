@@ -120,6 +120,10 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // What arrived meanwhile is on screen now.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appState.acknowledgeLatestMessage()
+        }
         .overlay {
             if appState.quickSwitcher != nil { QuickSwitcherView() }
         }

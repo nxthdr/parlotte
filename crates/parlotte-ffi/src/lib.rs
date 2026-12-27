@@ -164,6 +164,13 @@ impl From<CoreReactionInfo> for ReactionInfo {
     }
 }
 
+/// Up to where someone has read.
+#[derive(uniffi::Record)]
+pub struct ReadReceipt {
+    pub user_id: String,
+    pub timestamp_ms: Option<u64>,
+}
+
 #[derive(uniffi::Record)]
 pub struct MessageInfo {
     pub item_id: String,
@@ -182,6 +189,9 @@ pub struct MessageInfo {
     pub media_height: Option<u32>,
     pub media_size: Option<u64>,
     pub reactions: Vec<ReactionInfo>,
+    /// The people for whom this is the latest message they've read.
+    #[uniffi(default = [])]
+    pub read_by: Vec<ReadReceipt>,
 }
 
 impl From<CoreMessageInfo> for MessageInfo {
@@ -203,6 +213,14 @@ impl From<CoreMessageInfo> for MessageInfo {
             media_height: m.media_height,
             media_size: m.media_size,
             reactions: m.reactions.into_iter().map(Into::into).collect(),
+            read_by: m
+                .read_by
+                .into_iter()
+                .map(|r| ReadReceipt {
+                    user_id: r.user_id,
+                    timestamp_ms: r.timestamp_ms,
+                })
+                .collect(),
         }
     }
 }

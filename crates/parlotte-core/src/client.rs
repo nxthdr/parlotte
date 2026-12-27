@@ -908,17 +908,9 @@ impl ParlotteClient {
                         event_id: original.event_id.to_string(),
                         sender: original.sender.to_string(),
                         body: "Unable to decrypt message".to_owned(),
-                        formatted_body: None,
                         message_type: "encrypted".to_owned(),
                         timestamp_ms: original.origin_server_ts.0.into(),
-                        is_edited: false,
-                        replied_to_event_id: None,
-                        media_source: None,
-                        media_mime_type: None,
-                        media_width: None,
-                        media_height: None,
-                        media_size: None,
-                        reactions: vec![],
+                        ..Default::default()
                     });
                     continue;
                 }
@@ -977,7 +969,7 @@ impl ParlotteClient {
                         media_width,
                         media_height,
                         media_size,
-                        reactions: vec![],
+                        ..Default::default()
                     });
                 }
             }
@@ -3186,12 +3178,7 @@ mod tests {
             timestamp_ms: 0,
             is_edited: false,
             replied_to_event_id: None,
-            media_source: None,
-            media_mime_type: None,
-            media_width: None,
-            media_height: None,
-            media_size: None,
-            reactions: vec![],
+            ..Default::default()
         }
     }
 

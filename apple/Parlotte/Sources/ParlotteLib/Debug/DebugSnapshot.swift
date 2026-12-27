@@ -46,6 +46,7 @@ enum DebugJSON {
             "isShowingHistory": s.isShowingHistory,
             "hasNewerMessages": s.hasNewerMessages,
             "highlightedEventId": opt(s.highlightedEventId),
+            "details": details(s.messageDetails),
             "pins": [
                 "messages": s.pinnedMessages.map { message($0) },
                 "shown": opt(s.shownPin?.eventId),
@@ -111,9 +112,20 @@ enum DebugJSON {
             "isHidden": hidden,
             "repliedToEventId": opt(m.repliedToEventId),
             "reactions": m.reactions.map { ["eventId": $0.eventId, "key": $0.key, "sender": $0.sender] },
+            // Up to here they've read; not the sender nor the user.
+            "readBy": m.readBy.map(\.userId),
             "mediaMimeType": opt(m.mediaMimeType),
             "mediaSize": opt(m.mediaSize),
         ]
+    }
+
+    static func details(_ d: MessageDetails?) -> Any {
+        guard let d else { return NSNull() }
+        return [
+            "eventId": d.message.eventId,
+            "reactions": d.reactions.map { ["key": $0.key, "senders": $0.senders] as [String: Any] },
+            "readers": opt(d.readers?.map(\.userId)),
+        ] as [String: Any]
     }
 
     static func member(_ m: RoomMemberInfo) -> [String: Any] {

@@ -168,6 +168,7 @@ public final class AppState {
             highlightedEventId = nil
             jumpDate = nil
             pins = PinnedMessages()
+            detailsEventId = nil
             composer = Composer()
             lastReceiptEventId = nil
             // A freshly-opened room may have older history to page in; the
@@ -238,6 +239,9 @@ public final class AppState {
     /// timeline snapshots doesn't fire a receipt on every redraw.
     private var lastReceiptEventId: String?
     private var lastTimelineId = 0
+
+    /// The message whose details are open: who reacted and who read it.
+    public var detailsEventId: String?
 
     /// The open room's pinned messages; see AppState+Pins.swift.
     public internal(set) var pins = PinnedMessages()
@@ -833,7 +837,7 @@ public final class AppState {
     }
 
     /// Acknowledge the newest message we can, when the room is focused.
-    func acknowledgeLatestMessage() {
+    public func acknowledgeLatestMessage() {
         guard isAppActiveProvider(), !isShowingHistory else { return }
         Task { await sendReadReceiptForLatestMessage() }
     }
@@ -1092,7 +1096,8 @@ public final class AppState {
         do {
             try await client.sendReadReceipt(roomId: roomId, eventId: lastEventId)
         } catch {
-            // Non-fatal — read receipts are best-effort
+            // Best-effort, but try again with the next change.
+            if lastReceiptEventId == lastEventId { lastReceiptEventId = nil }
         }
     }
 

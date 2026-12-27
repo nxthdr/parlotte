@@ -26,13 +26,14 @@ use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
-    EventSendState, MsgLikeKind, ReactionStatus, RoomExt, Timeline, TimelineEventFocusThreadMode,
-    TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent,
+    EventSendState, EventTimelineItem, MsgLikeKind, ReactionStatus, RoomExt, Timeline,
+    TimelineEventFocusThreadMode, TimelineEventItemId, TimelineFocus, TimelineItem,
+    TimelineItemContent,
 };
 
 use crate::client::{extract_body_and_formatted, extract_media_info, message_type_str};
 use crate::error::{ParlotteError, Result};
-use crate::message::{MessageInfo, ReactionInfo};
+use crate::message::{MessageInfo, ReactionInfo, ReadReceipt};
 
 /// Events to back-paginate when the SDK resets the open timeline to empty.
 const RESET_REFILL_EVENTS: u16 = 30;
@@ -450,12 +451,18 @@ fn parse_mentions(user_ids: &[String]) -> Result<Mentions> {
 
 /// Map the timeline's current items to renderable `MessageInfo`s, oldest first.
 /// Virtual items (date dividers, read markers) and non-message events
-/// (membership/state changes, polls, stickers) are skipped.
+/// (membership/state changes, polls, stickers) are skipped. The read receipts
+/// of those go to the message before them.
 fn snapshot(items: &Vector<Arc<TimelineItem>>) -> Vec<MessageInfo> {
-    items
-        .iter()
-        .filter_map(|item| timeline_item_to_message(item))
-        .collect()
+    let mut messages: Vec<MessageInfo> = Vec::new();
+    for item in items {
+        messages.extend(timeline_item_to_message(item));
+        let (Some(event), Some(last)) = (item.as_event(), messages.last_mut()) else {
+            continue;
+        };
+        last.read_by.extend(read_receipts(event, &last.sender));
+    }
+    messages
 }
 
 fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
@@ -502,6 +509,7 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
                         media_height,
                         media_size,
                         reactions,
+                        read_by: vec![],
                     })
                 }
                 MsgLikeKind::UnableToDecrypt(_) => Some(MessageInfo {
@@ -510,17 +518,11 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
                     event_id,
                     sender,
                     body: "Unable to decrypt message".to_owned(),
-                    formatted_body: None,
                     message_type: "encrypted".to_owned(),
                     timestamp_ms,
-                    is_edited: false,
                     replied_to_event_id,
-                    media_source: None,
-                    media_mime_type: None,
-                    media_width: None,
-                    media_height: None,
-                    media_size: None,
                     reactions,
+                    ..Default::default()
                 }),
                 // Redacted messages, stickers, polls, locations and other
                 // message-like kinds are not rendered by the current UI.
@@ -530,6 +532,20 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
         // State changes, membership changes, call events, etc. are not shown.
         _ => None,
     }
+}
+
+fn read_receipts<'a>(
+    event: &'a EventTimelineItem,
+    message_sender: &'a str,
+) -> impl Iterator<Item = ReadReceipt> + 'a {
+    event
+        .read_receipts()
+        .iter()
+        .filter(move |(user_id, _)| *user_id != message_sender)
+        .map(|(user_id, receipt)| ReadReceipt {
+            user_id: user_id.to_string(),
+            timestamp_ms: receipt.ts.map(|ts| ts.0.into()),
+        })
 }
 
 /// Flatten the timeline's reaction aggregation (key -> sender -> info) into our

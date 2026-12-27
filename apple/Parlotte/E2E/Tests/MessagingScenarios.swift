@@ -286,6 +286,38 @@ struct MessagingScenarios {
         }
     }
 
+    @Test("Everyone sees who read up to where, and who reacted")
+    func receiptsAndReactions() async throws {
+        try await E2EWorld.run("receipts and reactions") { w in
+            let (alice, bob) = try await w.pair()
+            let (aliceId, bobId) = (alice.user.userId, bob.user.userId)
+            let room = try await w.sharedRoom("Seen", owner: alice, member: bob)
+            for body in ["one", "two"] { try await alice.cmd("send_message", ["room": room, "body": body]) }
+            try await bob.wait("messages.-1.body", "eq", "two")
+
+            // Not looking: nothing is marked as read, not even once more
+            // arrives, until the app has the focus.
+            try await Task.sleep(for: .milliseconds(500))
+            try #require(try await alice.state("messages.*.readBy") as? [[String]] == [[], []])
+            try await bob.cmd("set_active")
+            try await alice.wait("messages.*.readBy", "eq", [[], [bobId]])
+
+            // Something that isn't displayed takes the receipt further.
+            try await alice.cmd("set_room_topic", ["room": room, "topic": "new"])
+            try await alice.cmd("send_message", ["room": room, "body": "three"])
+            try await alice.wait("messages.*.readBy", "eq", [[], [], [bobId]])
+
+            try await alice.cmd("react", ["match": "one", "key": "🎉"])
+            try await bob.wait("messages.0.reactions.*.key", "eq", ["🎉"])
+            try await bob.cmd("react", ["match": "one", "key": "🎉"])
+            try await alice.cmd("details", ["match": "one"])
+            try await alice.wait("details.readers", "eq", [bobId])
+            try await alice.wait("details.reactions.0.senders.#", "eq", 2)
+            let senders = try await alice.strings("details.reactions.0.senders")
+            try #require(Set(senders) == [aliceId, bobId])
+        }
+    }
+
     /// In view, and still there once the rows around it are laid out and more
     /// history has loaded.
     private func staysOnScreen(_ event: String, in app: E2EApp) async throws {
