@@ -12,11 +12,11 @@ in the code, CLAUDE.md and git history.
 ## Rooms
 - [x] Room list sorted by recent activity, split into direct messages and rooms
 - [x] Create rooms and direct messages; private rooms encrypted by default
-- [x] Public room directory (explore and join)
+- [x] Public room directory (explore, search and join)
 - [x] Invite (with user search), accept invites, leave
 - [x] Member list and room settings (name, topic)
 - [x] Moderation: roles, kick, ban
-- [ ] Member sort and filter
+- [x] Member sort and filter
 - [ ] Room aliases
 - [ ] Room upgrades (follow tombstones)
 
@@ -37,7 +37,8 @@ in the code, CLAUDE.md and git history.
 - [ ] URL previews (opt-in)
 - [ ] Reaction and read-receipt viewers
 - [ ] Custom emoji and stickers
-- [ ] Composer autocomplete and slash commands
+- [x] Mention people with @ suggestions
+- [ ] Emoji autocomplete and slash commands
 - [ ] Jump to date / message
 
 ## Calls
@@ -46,7 +47,7 @@ in the code, CLAUDE.md and git history.
 ## Notifications
 - [x] Unread badges and read receipts
 - [x] Local notifications for rooms you're not looking at
-- [ ] Per-room notification mode (all / mentions / muted)
+- [x] Per-room notification mode (all / mentions / muted)
 - [ ] Keyword and mention rules
 - [ ] Remote push (with the iOS port)
 
@@ -58,16 +59,16 @@ in the code, CLAUDE.md and git history.
 - [x] Ignore / block users
 - [x] Report messages to the homeserver's administrators
 - [x] Security hardening (credential storage, message rendering, login)
-- [ ] Nudge to set up recovery
+- [x] Nudge to set up recovery
 - [ ] QR verification, verifying other users, device trust badges
-- [ ] Device management (list, rename, sign out other sessions)
+- [x] Device management (list, rename, sign out other sessions)
 
 ## UX
 - [x] Profile (display name, avatar)
 - [x] Light and dark mode, design system
 - [x] Redesigned room list, header, composer and message grouping
 - [ ] Presence indicators
-- [ ] Quick switcher (Cmd+K)
+- [x] Quick switcher (Cmd+K)
 
 ## Testing and CI
 - [x] Unit, integration and end-to-end tests

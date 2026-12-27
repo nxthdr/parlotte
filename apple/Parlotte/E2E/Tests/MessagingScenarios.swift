@@ -152,7 +152,9 @@ struct MessagingScenarios {
             let samples = try #require(try await alice.cmd("flick", ["speed": 3, "times": 2])["samples"] as? [[String: Int]])
             let (first, last) = (try #require(samples.first), try #require(samples.last))
             let moved = try #require(last["fromBottom"]) - (try #require(first["fromBottom"]))
-            try #require(abs(try #require(last["sent"]) - moved) <= 2)
+            let sent = try #require(last["sent"])
+            let (top, slowest) = (samples.compactMap { $0["fromTop"] }.min() ?? -1, zip(samples, samples.dropFirst()).map { $1["ms"]! - $0["ms"]! }.max() ?? -1)
+            try #require(abs(sent - moved) <= 2, "sent \(sent), moved \(moved), closest to top \(top), slowest frame \(slowest) ms")
         }
     }
 

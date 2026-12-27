@@ -14,7 +14,11 @@ mod tests {
     use serde::Deserialize;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    const HOMESERVER_URL: &str = "http://localhost:8008";
+    // Compile-time so it stays a const; cargo rebuilds when the variable changes.
+    const HOMESERVER_URL: &str = match option_env!("PARLOTTE_HOMESERVER") {
+        Some(url) => url,
+        None => "http://localhost:8008",
+    };
 
     static USER_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -934,5 +938,112 @@ mod tests {
         );
 
         alice.stop_timeline();
+    }
+
+    // -- Public room directory: search and paging --
+
+    #[test]
+    fn public_rooms_are_searched_and_paged() {
+        require_synapse();
+        let (client, _) = register_and_login("directory");
+        let tag = unique_username("plaza");
+        let mut created: Vec<_> = (0..3)
+            .map(|i| client.create_room(&format!("{tag} {i}"), true).unwrap())
+            .collect();
+
+        let first = client.public_rooms(&tag, None, 2).unwrap();
+        assert_eq!(first.rooms.len(), 2);
+        let next = first.next_batch.expect("a second page");
+        let last = client.public_rooms(&tag, Some(&next), 2).unwrap();
+        assert!(last.next_batch.is_none());
+
+        let mut found: Vec<_> = first
+            .rooms
+            .into_iter()
+            .chain(last.rooms)
+            .map(|r| r.id)
+            .collect();
+        found.sort();
+        created.sort();
+        assert_eq!(found, created);
+        for id in created {
+            client.leave_room(&id).unwrap();
+        }
+    }
+
+    // -- Test: a message the SDK hadn't stored when the app died comes back --
+
+    #[test]
+    fn message_lost_by_a_crash_returns_after_relaunch() {
+        struct Ignore;
+        impl parlotte_core::SyncListener for Ignore {
+            fn on_sync_update(&self) {}
+        }
+
+        require_synapse();
+        let (sender, _) = register_and_login("crash_sender");
+        let (_, victim_id) = register_and_login("crash_victim");
+        let username = victim_id[1..].split(':').next().unwrap();
+        let store = std::env::temp_dir().join(username);
+        let open = || ParlotteClient::new(HOMESERVER_URL, store.to_str()).unwrap();
+        let room_id = sender.create_room("Crash Test", true).unwrap();
+
+        let victim = open();
+        victim.login(username, "test-password-123").unwrap();
+        victim.join_room(&room_id).unwrap();
+        victim.sync_once().unwrap();
+        victim.start_sync(Arc::new(Ignore)).unwrap();
+        let collector = SnapshotCollector::new();
+        victim.start_timeline(&room_id, collector.clone()).unwrap();
+        let send = |body: &str| {
+            sender.send_message(&room_id, body).unwrap();
+            let seen = wait_for(&collector, Duration::from_secs(15), |m| {
+                m.iter().any(|m| m.body == body)
+            });
+            assert!(seen.iter().any(|m| m.body == body), "{body} didn't arrive");
+        };
+        send("early");
+        // Long enough for "early" to count as stored (5 s) and be noted as the
+        // position to go back to (checked every 5 s).
+        std::thread::sleep(Duration::from_secs(11));
+        send("later");
+        send("lost");
+        let session = victim.session().unwrap();
+        victim.shutdown();
+
+        // What dying at the wrong moment leaves behind: a sync position past
+        // the message, and no message.
+        let db = rusqlite::Connection::open(store.join("matrix-sdk-event-cache.sqlite3")).unwrap();
+        let removed = db
+            .execute(
+                "DELETE FROM event_chunks WHERE (chunk_id, position) = \
+                 (SELECT chunk_id, position FROM event_chunks \
+                  ORDER BY chunk_id DESC, position DESC LIMIT 1)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(removed, 1);
+        drop(db);
+
+        let victim = open();
+        victim.restore_session(session).unwrap();
+        let collector = SnapshotCollector::new();
+        victim.start_timeline(&room_id, collector.clone()).unwrap();
+        assert!(
+            !collector.snapshot().iter().any(|m| m.body == "lost"),
+            "the test should have removed the message"
+        );
+        victim.sync_once().unwrap();
+        let bodies: Vec<_> = wait_for(&collector, Duration::from_secs(10), |m| {
+            m.iter().any(|m| m.body == "lost")
+        })
+        .into_iter()
+        .map(|m| m.body)
+        .collect();
+        assert_eq!(bodies, ["early", "later", "lost"], "in order, none twice");
+
+        victim.stop_timeline();
+        victim.shutdown();
+        let _ = std::fs::remove_dir_all(&store);
     }
 }

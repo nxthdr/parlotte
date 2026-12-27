@@ -1,0 +1,6 @@
+# One deployment target for every cargo command. C dependencies (ring, SQLite)
+# and everything above them are rebuilt when this variable changes, so setting
+# it only in build-apple.sh made `cargo test` and app builds undo each other.
+# Ignored on Linux.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

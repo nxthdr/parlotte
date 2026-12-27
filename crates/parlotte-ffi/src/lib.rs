@@ -2,6 +2,8 @@
 
 uniffi::setup_scaffolding!();
 
+mod devices;
+
 /// Initialize logging with the given level filter (e.g. "debug", "info", "warn").
 /// Only the first call has effect; subsequent calls are ignored.
 #[uniffi::export]
@@ -25,9 +27,11 @@ use parlotte_core::{
     MatrixSessionData as CoreMatrixSessionData, MessageBatch as CoreMessageBatch,
     MessageInfo as CoreMessageInfo, OidcSessionData as CoreOidcSessionData,
     ParlotteClient as CoreClient, ParlotteError as CoreError, PublicRoomInfo as CorePublicRoomInfo,
-    ReactionInfo as CoreReactionInfo, RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
-    RoomMemberInfo as CoreRoomMemberInfo, SessionChangeEvent as CoreSessionChangeEvent,
-    SessionInfo as CoreSessionInfo, SsoProvider as CoreSsoProvider, UserProfile as CoreUserProfile,
+    PublicRoomsPage as CorePublicRoomsPage, ReactionInfo as CoreReactionInfo,
+    RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
+    RoomMemberInfo as CoreRoomMemberInfo, RoomNotificationMode as CoreRoomNotificationMode,
+    SessionChangeEvent as CoreSessionChangeEvent, SessionInfo as CoreSessionInfo,
+    SsoProvider as CoreSsoProvider, UserProfile as CoreUserProfile,
     UserSearchResult as CoreUserSearchResult,
     VerificationRequestInfo as CoreVerificationRequestInfo,
     VerificationState as CoreVerificationState,
@@ -90,6 +94,9 @@ pub struct RoomInfo {
     /// most-recent-first using this value.
     #[uniffi(default = None)]
     pub last_activity_ts: Option<u64>,
+    /// What this room notifies about. `None` for invites.
+    #[uniffi(default = None)]
+    pub notification_mode: Option<RoomNotificationMode>,
 }
 
 impl From<CoreRoomInfo> for RoomInfo {
@@ -104,6 +111,35 @@ impl From<CoreRoomInfo> for RoomInfo {
             is_invited: r.is_invited,
             unread_count: r.unread_count,
             last_activity_ts: r.last_activity_ts,
+            notification_mode: r.notification_mode.map(Into::into),
+        }
+    }
+}
+
+/// What a room notifies about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RoomNotificationMode {
+    AllMessages,
+    MentionsOnly,
+    Muted,
+}
+
+impl From<CoreRoomNotificationMode> for RoomNotificationMode {
+    fn from(m: CoreRoomNotificationMode) -> Self {
+        match m {
+            CoreRoomNotificationMode::AllMessages => Self::AllMessages,
+            CoreRoomNotificationMode::MentionsOnly => Self::MentionsOnly,
+            CoreRoomNotificationMode::Muted => Self::Muted,
+        }
+    }
+}
+
+impl From<RoomNotificationMode> for CoreRoomNotificationMode {
+    fn from(m: RoomNotificationMode) -> Self {
+        match m {
+            RoomNotificationMode::AllMessages => Self::AllMessages,
+            RoomNotificationMode::MentionsOnly => Self::MentionsOnly,
+            RoomNotificationMode::Muted => Self::Muted,
         }
     }
 }
@@ -275,6 +311,21 @@ impl From<CorePublicRoomInfo> for PublicRoomInfo {
             topic: r.topic,
             member_count: r.member_count,
             alias: r.alias,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct PublicRoomsPage {
+    pub rooms: Vec<PublicRoomInfo>,
+    pub next_batch: Option<String>,
+}
+
+impl From<CorePublicRoomsPage> for PublicRoomsPage {
+    fn from(p: CorePublicRoomsPage) -> Self {
+        Self {
+            rooms: p.rooms.into_iter().map(Into::into).collect(),
+            next_batch: p.next_batch,
         }
     }
 }
@@ -565,7 +616,7 @@ impl parlotte_core::SessionChangeListener for SessionChangeListenerBridge {
 
 #[derive(uniffi::Object)]
 pub struct ParlotteClientFFI {
-    inner: CoreClient,
+    pub(crate) inner: CoreClient,
 }
 
 #[uniffi::export]
@@ -646,13 +697,16 @@ impl ParlotteClientFFI {
             .collect())
     }
 
-    pub fn public_rooms(&self) -> Result<Vec<PublicRoomInfo>, ParlotteError> {
+    pub fn public_rooms(
+        &self,
+        search: String,
+        since: Option<String>,
+        limit: u32,
+    ) -> Result<PublicRoomsPage, ParlotteError> {
         Ok(self
             .inner
-            .public_rooms()?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+            .public_rooms(&search, since.as_deref(), limit)?
+            .into())
     }
 
     pub fn invite_user(&self, room_id: String, user_id: String) -> Result<(), ParlotteError> {
@@ -858,6 +912,16 @@ impl ParlotteClientFFI {
         Ok(self.inner.set_room_topic(&room_id, &topic)?)
     }
 
+    pub fn set_room_notification_mode(
+        &self,
+        room_id: String,
+        mode: RoomNotificationMode,
+    ) -> Result<(), ParlotteError> {
+        Ok(self
+            .inner
+            .set_room_notification_mode(&room_id, mode.into())?)
+    }
+
     pub fn start_sync(&self, listener: Box<dyn ParlotteSyncListener>) -> Result<(), ParlotteError> {
         let bridge = Arc::new(SyncListenerBridge { inner: listener });
         Ok(self.inner.start_sync(bridge)?)
@@ -902,8 +966,11 @@ impl ParlotteClientFFI {
         &self,
         room_id: String,
         body: String,
+        mentions: Vec<String>,
     ) -> Result<(), ParlotteError> {
-        Ok(self.inner.timeline_send_message(&room_id, &body)?)
+        Ok(self
+            .inner
+            .timeline_send_message(&room_id, &body, &mentions)?)
     }
 
     pub fn timeline_send_reply(
@@ -911,10 +978,11 @@ impl ParlotteClientFFI {
         room_id: String,
         in_reply_to: String,
         body: String,
+        mentions: Vec<String>,
     ) -> Result<(), ParlotteError> {
         Ok(self
             .inner
-            .timeline_send_reply(&room_id, &in_reply_to, &body)?)
+            .timeline_send_reply(&room_id, &in_reply_to, &body, &mentions)?)
     }
 
     pub fn timeline_toggle_reaction(

@@ -32,6 +32,13 @@ enum DebugJSON {
             "selectedRoomId": opt(s.selectedRoomId),
             "selectedRoomName": opt(s.rooms.first { $0.id == s.selectedRoomId }?.displayName),
             "rooms": s.rooms.map(room),
+            "quickSwitcher": [
+                "isOpen": s.quickSwitcher != nil,
+                "query": opt(s.quickSwitcher?.query),
+                "results": s.quickSwitcherResults.map(\.displayName),
+                "highlighted": opt(s.quickSwitcher?.highlighted(in: s.quickSwitcherResults)?.displayName),
+            ] as [String: Any],
+            "composer": composer(s),
             "messages": s.messages.map { message($0, hidden: hidden.contains($0.sender)) },
             "hasMoreMessages": s.hasMoreMessages,
             "isLoadingMoreMessages": s.isLoadingMoreMessages,
@@ -44,9 +51,11 @@ enum DebugJSON {
                 "pendingKey": opt(s.pendingRecoveryKey),
                 "error": opt(s.recoveryErrorMessage),
                 "isPromptingEntry": s.isPromptingRecoveryEntry,
+                "isSuggested": s.isSuggestingRecovery,
                 "isConfirmingLastDeviceLogout": s.isConfirmingLastDeviceLogout,
                 "resetApprovalUrl": opt(s.resetIdentityApprovalUrl),
             ] as [String: Any],
+            "devices": devices(s.devices),
             "verification": verification(s),
             // Also top-level: a failed `request_verification` sets this
             // without ever creating an active verification.
@@ -64,7 +73,18 @@ enum DebugJSON {
             "isDirect": r.isDirect,
             "isInvited": r.isInvited,
             "topic": opt(r.topic),
+            "lastActivityTs": opt(r.lastActivityTs),
+            // all, mentions or muted; null for an invite.
+            "notificationMode": opt(r.notificationMode.map(notificationMode)),
         ]
+    }
+
+    static func notificationMode(_ m: RoomNotificationMode) -> String {
+        switch m {
+        case .allMessages: return "all"
+        case .mentionsOnly: return "mentions"
+        case .muted: return "muted"
+        }
     }
 
     static func message(_ m: MessageInfo, hidden: Bool = false) -> [String: Any] {
@@ -100,6 +120,15 @@ enum DebugJSON {
         ["userId": u.userId, "displayName": opt(u.displayName)]
     }
 
+    @MainActor
+    static func composer(_ s: AppState) -> [String: Any] {
+        [
+            "text": s.composer.text,
+            "suggestions": s.mentionSuggestions.map(\.userId),
+            "highlighted": opt(s.highlightedMention?.userId),
+        ]
+    }
+
     static func publicRoom(_ r: PublicRoomInfo) -> [String: Any] {
         [
             "id": r.id,
@@ -107,6 +136,41 @@ enum DebugJSON {
             "topic": opt(r.topic),
             "alias": opt(r.alias),
             "memberCount": r.memberCount,
+        ]
+    }
+
+    static func devices(_ d: DevicesState) -> [String: Any] {
+        var signOut: Any = NSNull()
+        if let request = d.signOut {
+            var url: URL?
+            let step: String
+            switch request.step {
+            case .confirm: step = "confirm"
+            case .password: step = "password"
+            case .browser(let page, _): step = "browser"; url = page
+            case .accountPage(let page): step = "accountPage"; url = page
+            }
+            signOut = [
+                "deviceIds": request.devices.map(\.deviceId),
+                "step": step,
+                "url": opt(url?.absoluteString),
+                "error": opt(request.errorMessage),
+            ] as [String: Any]
+        }
+        return [
+            "list": (d.list ?? []).map { device in
+                [
+                    "id": device.deviceId,
+                    "name": opt(device.displayName),
+                    "lastSeenMs": opt(device.lastSeenTs),
+                    "isCurrent": device.isCurrent,
+                    "isVerified": device.isVerified,
+                ] as [String: Any]
+            },
+            "isLoading": d.isLoading,
+            "isWorking": d.isWorking,
+            "error": opt(d.errorMessage),
+            "signOut": signOut,
         ]
     }
 

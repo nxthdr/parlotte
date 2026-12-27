@@ -26,10 +26,14 @@ Key type: `ParlotteClient` — owns a `matrix_sdk::Client` and a `tokio::Runtime
 
 Modules:
 - `client.rs` — `ParlotteClient`: login, logout, rooms, messages, sync, event listener
+- `devices.rs` — the account's sessions: list, rename, sign out (password, SSO page or OIDC account page)
 - `error.rs` — `ParlotteError` enum with `From<matrix_sdk::Error>` conversions
 - `room.rs` — `RoomInfo` data type
 - `message.rs` — `MessageInfo`, `SessionInfo` data types
 - `sync.rs` — `SyncManager` for background sync lifecycle
+- `checkpoint.rs` — a sync position a few seconds old, gone back to when a
+  session is restored: the SDK saves its own position before the messages, so
+  dying in between lost them
 - `timeline.rs` — `TimelineManager`: wraps the `matrix-sdk-ui` `Timeline` for the
   active room. Subscribes to the diff stream and emits full `MessageInfo`
   snapshots via a `TimelineListener` callback; handles back-pagination and
@@ -64,13 +68,20 @@ A root `Makefile` wraps the common flows — run `make help` to list targets
 are what those targets invoke.
 
 ```bash
+# Run every check (lint, unit, Swift, e2e), one line per step; STEPS="fmt rust" for some
+make check
+
+# Prepare a git worktree: clones the main checkout's cargo cache, builds bindings.
+# NAME=x creates .claude/worktrees/x first.
+make worktree
+
 # Build everything (Rust)
 cargo build
 
 # Run unit tests (no Docker needed)
 cargo test -p parlotte-core
 
-# Run integration tests (requires Docker)
+# Run integration tests (reuses a running Synapse, else starts one)
 ./scripts/run-integration-tests.sh --test-threads=1
 
 # Run integration tests and keep Synapse running after
@@ -86,8 +97,8 @@ KEEP_RUNNING=1 ./scripts/run-integration-tests.sh --test-threads=1
 # Build and run macOS app
 cd apple/Parlotte && swift run Parlotte
 
-# Spin up local Synapse (Docker) and register alice + bob for
-# multi-instance testing. `make pair` does this and launches both apps.
+# Reuse or start local Synapse (Docker, else native) and register alice + bob
+# for multi-instance testing. `make pair` does this and launches both apps.
 ./scripts/create-test-users.sh
 
 # Run with a named profile (for multi-instance testing)
@@ -99,7 +110,7 @@ cd apple/Parlotte && swift run Parlotte --debug
 # Run Swift state management tests (no Xcode required)
 cd apple/Parlotte && swift run TestRunner
 
-# End-to-end scenarios: real headless app instances vs local Synapse (~25 s)
+# End-to-end scenarios: real headless app instances vs local Synapse (~1 min)
 make e2e                     # or: make e2e FILTER=Messaging
 
 # Drive the real app headlessly (debug IPC): launch, act, wait, screenshot.
@@ -150,6 +161,14 @@ wrapped by `make archive` / `make upload` / `make release`.
 `make release` runs both in sequence. The build appears under Parlotte →
 TestFlight → macOS Builds after ~10–20 min of processing. One-time credential
 setup is documented at the top of `scripts/upload.sh`.
+
+## Parallel worktrees and build caches
+
+- Builds queue on a machine-wide lock: make, `pctl build` and `build-apple.sh` take it; wrap raw `cargo`/`swift build` commands in `scripts/build-lock.sh`.
+- `pctl` instances are private to their worktree (same profile name, separate app); `pctl clean` deletes them. The homeserver is shared: register your own user names, don't reset it.
+- Every debug build (tests, clippy, `build-apple.sh debug`) shares `target/debug`; don't pass `--target aarch64-apple-darwin`, or matrix-sdk is compiled and stored again.
+- `MACOSX_DEPLOYMENT_TARGET` is set in `.cargo/config.toml`; overriding it for one command rebuilds matrix-sdk.
+- Cargo never deletes old artifacts, so delete `target/debug` after toolchain or dependency updates. Not `cargo clean`: `target/synapse-native` holds the shared test server.
 
 ## Testing Philosophy
 
@@ -235,4 +254,6 @@ Docker Compose (`tests/integration/docker-compose.yml`):
 - `synapse`: Runs the homeserver on `0.0.0.0:8008`, loads generated config + `extra-config.yaml` (open registration, no rate limits)
 - Volume `synapse-data`: Persists between restarts. `docker compose down -v` wipes everything.
 
-The `./scripts/run-integration-tests.sh` script handles the full lifecycle (start, wait, test, teardown). Pass `KEEP_RUNNING=1` to leave Synapse up for debugging.
+`./scripts/synapse.sh up` is how everything gets a server: it reuses a Parlotte Synapse already on the port, else starts this one, or a native one (`scripts/synapse-native.sh`) without Docker. `SYNAPSE_PORT` selects another port (always native).
+
+The `./scripts/run-integration-tests.sh` script handles the full lifecycle (start, wait, test, teardown); it leaves a server it didn't start alone. Pass `KEEP_RUNNING=1` to leave Synapse up for debugging.

@@ -44,6 +44,7 @@ struct LoginView: View {
                 TextField("Homeserver URL", text: $appState.homeserverURL)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: appState.homeserverURL) {
+                        appState.errorMessage = nil
                         scheduleDetection()
                     }
                     .onSubmit {

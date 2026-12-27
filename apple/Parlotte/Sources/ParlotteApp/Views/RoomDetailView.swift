@@ -6,11 +6,11 @@ import UniformTypeIdentifiers
 
 struct RoomDetailView: View {
     @Environment(AppState.self) private var appState
-    @State private var messageText = ""
     @State private var showLeaveConfirm = false
     @State private var showMembers = false
     @State private var showSettings = false
     @State private var replyingTo: MessageInfo?
+    @FocusState private var isComposerFocused: Bool
 
     private var selectedRoom: some View {
         let room = appState.rooms.first { $0.id == appState.selectedRoomId }
@@ -127,6 +127,12 @@ struct RoomDetailView: View {
             // indicator below.
             Color.clear
                 .overlay { messageList }
+                .overlay(alignment: .bottomLeading) {
+                    MentionSuggestions()
+                        .padding(.horizontal, Spacing.md)
+                }
+                // Over the typing indicator, next to the composer.
+                .zIndex(1)
 
             // Typing indicator. This row is ALWAYS present at a fixed height so
             // the message list's frame never changes when someone starts or
@@ -187,12 +193,42 @@ struct RoomDetailView: View {
                     .help("Attach file")
 
                     let roomName = appState.rooms.first { $0.id == appState.selectedRoomId }?.displayName ?? "..."
-                    TextField("Message \(roomName)", text: $messageText, axis: .vertical)
+                    TextField("Message \(roomName)", text: composerText, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.messageBody)
                         .lineLimit(1...8)
-                        .onSubmit { send() }
-                        .onChange(of: messageText) { oldValue, newValue in
+                        .focused($isComposerFocused)
+                        // Wait a moment: focus set while the quick switcher is
+                        // still closing, or before this field is on screen
+                        // (the room just opened), is lost.
+                        .task(id: appState.wantsComposerFocus) {
+                            guard appState.wantsComposerFocus,
+                                  (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+                            isComposerFocused = true
+                            appState.wantsComposerFocus = false
+                        }
+                        .onSubmit {
+                            if let member = appState.highlightedMention {
+                                appState.pickMention(member)
+                                isComposerFocused = true
+                            } else {
+                                send()
+                            }
+                        }
+                        .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
+                            guard let member = appState.highlightedMention else { return .ignored }
+                            switch press.key {
+                            case .upArrow: appState.moveMentionHighlight(by: -1)
+                            case .downArrow: appState.moveMentionHighlight(by: 1)
+                            case .tab: appState.pickMention(member)
+                            default: appState.dismissMentionSuggestions()
+                            }
+                            return .handled
+                        }
+                        .task(id: appState.isTypingMention) {
+                            if appState.isTypingMention { await appState.loadMentionCandidates() }
+                        }
+                        .onChange(of: appState.composer.text) { oldValue, newValue in
                             let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             if wasEmpty && !isEmpty {
@@ -202,7 +238,7 @@ struct RoomDetailView: View {
                             }
                         }
 
-                    let canSend = !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let canSend = !appState.composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button { send() } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 18))
@@ -374,17 +410,13 @@ struct RoomDetailView: View {
     }
 
     private func send() {
-        let body = messageText
         let reply = replyingTo
-        messageText = ""
         replyingTo = nil
-        Task {
-            if let reply {
-                await appState.sendReply(eventId: reply.eventId, body: body)
-            } else {
-                await appState.sendMessage(body: body)
-            }
-        }
+        appState.sendComposer(replyingTo: reply?.eventId)
+    }
+
+    private var composerText: Binding<String> {
+        Binding(get: { appState.composer.text }, set: { appState.composer.text = $0 })
     }
 
     private func attachFile() {
@@ -395,6 +427,58 @@ struct RoomDetailView: View {
         panel.allowedContentTypes = [.image, .pdf, .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await appState.sendAttachment(fileURL: url) }
+    }
+}
+
+/// The people the "@name" being typed could mean.
+private struct MentionSuggestions: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let suggestions = appState.mentionSuggestions
+        let highlightedId = appState.composer.highlightedId(in: suggestions)
+        if !suggestions.isEmpty {
+            VStack(spacing: Spacing.xxs) {
+                ForEach(suggestions, id: \.userId) { member in
+                    Button { pick(member) } label: { row(member, isHighlighted: member.userId == highlightedId) }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(member.userId == highlightedId ? .isSelected : [])
+                }
+            }
+            .padding(Spacing.xs)
+            .frame(width: 340)
+            .background(AppColor.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(AppColor.border))
+            .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+        }
+    }
+
+    private func pick(_ member: RoomMemberInfo) {
+        appState.pickMention(member)
+        appState.wantsComposerFocus = true
+    }
+
+    private func row(_ member: RoomMemberInfo, isHighlighted: Bool) -> some View {
+        HStack(spacing: Spacing.sm) {
+            MemberAvatar(userId: member.userId, size: 22)
+            Text(member.shownName)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(AppColor.textPrimary)
+                .lineLimit(1)
+            Text(member.userId)
+                .font(.system(size: 11))
+                .foregroundStyle(AppColor.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Spacing.sm)
+        .frame(height: 32)
+        .background(
+            isHighlighted ? AppColor.accent.opacity(0.2) : .clear,
+            in: RoundedRectangle(cornerRadius: Radius.sm)
+        )
+        .contentShape(Rectangle())
     }
 }
 

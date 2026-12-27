@@ -7,16 +7,24 @@ import UniformTypeIdentifiers
 struct ProfileView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
+    /// Scroll to the recovery section on opening.
+    var opensAtRecovery = false
 
     @State private var editingName = ""
     @State private var isEditingName = false
     @State private var avatarData: Data?
     @State private var isShowingRecoveryEntry = false
     @State private var isConfirmingReset = false
+    @State private var isShowingSessions = false
 
     var body: some View {
-        ScrollView {
-            contentStack
+        ScrollViewReader { proxy in
+            ScrollView {
+                contentStack
+            }
+            .onAppear {
+                if opensAtRecovery { proxy.scrollTo(Self.recoveryAnchor, anchor: .center) }
+            }
         }
         .frame(width: 360, height: 560)
         .task {
@@ -40,6 +48,10 @@ struct ProfileView: View {
                 isShowingRecoveryEntry = false
             }
             .environment(appState)
+        }
+        .sheet(isPresented: $isShowingSessions) {
+            SessionsView()
+                .environment(appState)
         }
         .sheet(isPresented: Binding(
             get: { appState.resetIdentityApprovalUrl != nil },
@@ -73,6 +85,8 @@ struct ProfileView: View {
             }
         )
     }
+
+    private static let recoveryAnchor = "recovery"
 
     @ViewBuilder
     private var contentStack: some View {
@@ -200,11 +214,17 @@ struct ProfileView: View {
                 .opacity(0.5)
 
             recoverySection
+                .id(Self.recoveryAnchor)
 
             Divider()
                 .opacity(0.5)
 
             verificationSection
+
+            Divider()
+                .opacity(0.5)
+
+            sessionsSection
 
             if !appState.ignoredUsers.isEmpty {
                 Divider()
@@ -347,6 +367,24 @@ struct ProfileView: View {
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+            }
+        }
+    }
+
+    private var sessionsSection: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            Text("Sessions")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppColor.textTertiary)
+                .textCase(.uppercase)
+
+            HStack {
+                Text("See where you're signed in, and sign out devices you no longer use.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Manage…") { isShowingSessions = true }
             }
         }
     }

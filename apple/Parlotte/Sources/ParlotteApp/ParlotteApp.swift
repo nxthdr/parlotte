@@ -14,6 +14,7 @@ struct ParlotteApp: App {
     private static var notificationDispatcher: LocalNotificationDispatcher?
 
     init() {
+        Self.removeStaleWindowFrames()
         let profile = Self.parseProfile()
         if CommandLine.arguments.contains("--debug") {
             initLogging(level: "debug")
@@ -80,7 +81,9 @@ struct ParlotteApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // macOS remembers the window's frame under this id. Without one it uses
+        // the root view's type name, which was different on every launch.
+        WindowGroup(id: Self.isHeadless ? "headless" : "main") {
             ContentView()
                 .environment(appState)
                 .preferredColorScheme(appState.appearance.colorScheme)
@@ -91,6 +94,19 @@ struct ParlotteApp: App {
         }
         .defaultSize(ContentView.initialSize(hasSavedSession: appState.hasSavedSession))
         .windowStyle(.hiddenTitleBar)
+        .commands { QuickSwitcherCommands(appState: appState) }
+    }
+
+    /// Before the window had an id, SwiftUI saved its frame under the root
+    /// view's type name, and the name of a private type
+    /// (`HeadlessWindowConfigurator`) includes its load address. So every
+    /// launch left a frame no later launch could read, and thousands of them
+    /// made each launch take seconds. This clears what those versions left.
+    private static func removeStaleWindowFrames() {
+        let (app, user, host) = (kCFPreferencesCurrentApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        let keys = CFPreferencesCopyKeyList(app, user, host) as? [String] ?? []
+        let stale = keys.filter { $0.hasPrefix("NSWindow Frame ") && $0.contains("(unknown context at $") }
+        if !stale.isEmpty { CFPreferencesSetMultiple(nil, stale as CFArray, app, user, host) }
     }
 
     private static func parseProfile() -> String {
@@ -144,6 +160,8 @@ private struct HeadlessWindowConfigurator: NSViewRepresentable {
 
         private static func park(_ window: NSWindow) {
             window.hasShadow = false
+            // Nothing to remember about a parked window.
+            window.setFrameAutosaveName("")
             // Park it off every screen: SwiftUI `.onHover` tracking still fires
             // for a transparent click-through window, so whatever sat under the
             // developer's cursor showed hover chrome in screenshots.

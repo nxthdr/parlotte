@@ -47,7 +47,16 @@ enum DebugScreenshot {
             window.backgroundColor.setFill()
             NSRect(origin: .zero, size: canvasSize).fill()
         }
-        for (rep, rect) in layers {
+        for (index, (rep, rect)) in layers.enumerated() {
+            // Sheets don't draw their background either.
+            if index > 0 {
+                window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    window.backgroundColor.setFill()
+                    rect.fill()
+                    NSColor.separatorColor.setStroke()
+                    NSBezierPath(rect: rect).stroke()
+                }
+            }
             rep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
         ctx.flushGraphics()
@@ -63,14 +72,23 @@ enum DebugScreenshot {
             .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
+    /// The main window, or the innermost sheet on it.
+    static func frontWindow() -> NSWindow? {
+        var window = mainWindow()
+        while let sheet = window?.attachedSheet { window = sheet }
+        return window
+    }
+
     /// The open room's message list: the widest scroll view in the main window
     /// (the other one is the sidebar).
-    static func messageScrollView() -> NSScrollView? {
+    static func messageScrollView() -> NSScrollView? { widestScrollView(in: mainWindow()) }
+
+    static func widestScrollView(in window: NSWindow?) -> NSScrollView? {
         func scrollViews(in view: NSView) -> [NSScrollView] {
             if let scroll = view as? NSScrollView { return [scroll] }
             return view.subviews.flatMap(scrollViews)
         }
-        guard let content = mainWindow()?.contentView else { return nil }
+        guard let content = window?.contentView else { return nil }
         return scrollViews(in: content).max { $0.frame.width < $1.frame.width }
     }
 

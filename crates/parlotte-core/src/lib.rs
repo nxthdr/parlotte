@@ -1,8 +1,11 @@
 #![recursion_limit = "512"]
 
+mod checkpoint;
 pub mod client;
+pub mod devices;
 pub mod error;
 pub mod message;
+pub mod notifications;
 pub mod recovery;
 pub mod room;
 pub mod session;
@@ -12,13 +15,15 @@ pub mod timeline;
 pub mod verification;
 
 pub use client::ParlotteClient;
+pub use devices::{DeviceInfo, SignOutAuth, SignOutOutcome};
 pub use error::ParlotteError;
 pub use message::{
     LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData, ReactionInfo,
     SessionInfo, SsoProvider, UserProfile,
 };
+pub use notifications::RoomNotificationMode;
 pub use recovery::RecoveryState;
-pub use room::{PublicRoomInfo, RoomInfo, RoomMemberInfo, UserSearchResult};
+pub use room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
 pub use session::{SessionChangeEvent, SessionChangeListener};
 pub use sync::SyncListener;
 pub use timeline::TimelineListener;

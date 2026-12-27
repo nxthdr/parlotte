@@ -79,8 +79,9 @@ enum DebugCommands {
             return ["selectedRoomId": id]
         },
         "create_room": Command(args: "name [public=false]", help: "Create a room and wait until it's in the room list") { a, s in
-            guard let id = try await s.createRoom(name: a.string("name"), isPublic: a.bool("public")) else { return [:] }
-            try await waitForRoom(id, in: s, timeout: a.timeout)
+            let name = try a.string("name")
+            guard let id = await s.createRoom(name: name, isPublic: a.bool("public")) else { return [:] }
+            try await waitForRoom(id, named: name, in: s, timeout: a.timeout)
             return ["roomId": id]
         },
         "create_dm": Command(args: "user", help: "Create (or reuse) a DM with a user and open it") { a, s in
@@ -107,12 +108,17 @@ enum DebugCommands {
             try await s.inviteUser(userId: a.string("user"))
             return [:]
         },
-        "members": Command(args: "[room]", help: "List the room's members") { a, s in
+        "members": Command(args: "[filter] [room]", help: "List the room's members in display order, filtered as in the member list") { a, s in
             let id = try await selectIfGiven(a, s) ?? requireSelected(s)
-            return ["members": await s.fetchRoomMembers(roomId: id).map(DebugJSON.member)]
+            let list = MemberList(await s.fetchRoomMembers(roomId: id))
+            return ["members": list.matching(a.optString("filter") ?? "").map(DebugJSON.member)]
         },
-        "public_rooms": Command(args: "", help: "List the server's public room directory") { _, s in
-            ["rooms": await s.fetchPublicRooms().map(DebugJSON.publicRoom)]
+        "public_rooms": Command(args: "[search] [pages=1] [page_size=50]", help: "List the server's public room directory, as Explore does") { a, s in
+            let directory = s.publicRoomDirectory(pageSize: UInt32(try a.optInt("page_size") ?? 50))
+            await directory.search(a.optString("search") ?? "")
+            for _ in 0..<max(0, try a.optInt("pages") ?? 1) - 1 { await directory.loadMore() }
+            if let error = directory.errorMessage { throw DebugError.failed(error) }
+            return ["rooms": directory.rooms.map(DebugJSON.publicRoom), "hasMore": directory.hasMore]
         },
         "search_users": Command(args: "term", help: "Search the user directory") { a, s in
             let users = try await s.searchUsers(term: a.string("term"))
@@ -128,8 +134,50 @@ enum DebugCommands {
             await s.updateRoomTopic(roomId: id, topic: a.optString("topic") ?? "")
             return [:]
         },
+        "set_notification_mode": Command(args: "mode=all|mentions|muted room", help: "Choose what a room notifies about (doesn't open the room)") { a, s in
+            let name = try a.string("mode")
+            guard let mode = RoomNotificationMode.choices.first(where: { DebugJSON.notificationMode($0) == name }) else {
+                throw DebugError.badRequest("mode must be all, mentions or muted")
+            }
+            try await s.setNotificationMode(roomId: roomId(a.string("room"), in: s), mode: mode)
+            return [:]
+        },
+        "quick_switcher": Command(args: "[query] [action=open|close|up|down|submit]", help: "Drive the Cmd+K panel: type (opens it if needed), then act") { a, s in
+            let query = a.optString("query"), action = a.optString("action")
+            if s.quickSwitcher == nil, query != nil || action == "open" { s.toggleQuickSwitcher() }
+            guard s.quickSwitcher != nil else { throw DebugError.badRequest("the quick switcher is closed") }
+            if let query { s.quickSwitcher?.query = query }
+            switch action {
+            case nil, "open": break
+            case "close": s.closeQuickSwitcher()
+            case "up": s.moveQuickSwitcherHighlight(by: -1)
+            case "down": s.moveQuickSwitcherHighlight(by: 1)
+            case "submit": s.openHighlightedRoom()
+            default: throw DebugError.badRequest("action must be open, close, up, down or submit")
+            }
+            return [:]
+        },
 
         // Messages
+        "composer": Command(args: "[text] [action=up|down|pick|dismiss|send] [room]", help: "Drive the composer: type (replacing the text), then act on the @ suggestions or send") { a, s in
+            try await selectIfGiven(a, s)
+            if let text = a.optString("text") {
+                s.composer.text = text
+                if s.isTypingMention { await s.loadMentionCandidates() }
+            }
+            switch a.optString("action") {
+            case nil: break
+            case "up": s.moveMentionHighlight(by: -1)
+            case "down": s.moveMentionHighlight(by: 1)
+            case "pick":
+                guard let member = s.highlightedMention else { throw DebugError.badRequest("no suggestions") }
+                s.pickMention(member)
+            case "dismiss": s.dismissMentionSuggestions()
+            case "send": await s.sendComposer()?.value
+            default: throw DebugError.badRequest("action must be up, down, pick, dismiss or send")
+            }
+            return ["composer": DebugJSON.composer(s)]
+        },
         "send_message": Command(args: "body [room]", help: "Send a text message") { a, s in
             try await selectIfGiven(a, s)
             try await s.sendMessage(body: a.string("body"))
@@ -179,8 +227,10 @@ enum DebugCommands {
             await s.loadMoreMessages()
             return ["hasMoreMessages": s.hasMoreMessages, "messages": s.messages.count]
         },
-        "scroll": Command(args: "[to=top|bottom]", help: "Scroll the message list (optional) and report its position in points") { a, _ in
-            guard let list = DebugScreenshot.messageScrollView(), let document = list.documentView else {
+        "scroll": Command(args: "[to=top|bottom] [sheet=false]", help: "Scroll the message list (or the open sheet) and report its position in points") { a, _ in
+            let scrollView = a.bool("sheet")
+                ? DebugScreenshot.widestScrollView(in: DebugScreenshot.frontWindow()) : DebugScreenshot.messageScrollView()
+            guard let list = scrollView, let document = list.documentView else {
                 throw DebugError.failed("no message list on screen")
             }
             let clip = list.contentView
@@ -206,21 +256,57 @@ enum DebugCommands {
                 list, speed: Double(try a.optInt("speed") ?? 1), times: Int(try a.optInt("times") ?? 1)
             )]
         },
-        "click": Command(args: "x y", help: "Click in the main window, in points from its top left (as in a 1x screenshot)") { a, _ in
-            guard let window = DebugScreenshot.mainWindow(), let content = window.contentView else {
+        "resize_window": Command(args: "width height", help: "Resize the main window; returns its size") { a, _ in
+            guard let window = DebugScreenshot.mainWindow() else { throw DebugError.failed("no window") }
+            window.setContentSize(NSSize(width: Double(try a.int("width")), height: Double(try a.int("height"))))
+            return ["width": Int(window.frame.width), "height": Int(window.frame.height)]
+        },
+        "click": Command(args: "x y", help: "Click in the main window or the sheet on it, in points from the window's top left (as in a 1x screenshot)") { a, _ in
+            guard let main = DebugScreenshot.mainWindow(), let window = DebugScreenshot.frontWindow() else {
                 throw DebugError.failed("no window")
             }
-            let point = NSPoint(x: Double(try a.int("x")), y: content.bounds.height - Double(try a.int("y")))
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            // Offsets the point by the sheet's position in the main window.
+            let point = NSPoint(
+                x: Double(try a.int("x")) + main.frame.minX - window.frame.minX,
+                y: main.frame.maxY - Double(try a.int("y")) - window.frame.minY
+            )
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
                 guard let event = NSEvent.mouseEvent(
                     with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
                 ) else { throw DebugError.failed("no event") }
-                window.sendEvent(event)
-                try await Task.sleep(for: .milliseconds(50))
+                return event
             }
+            // Queue the release first: a text field handles the press in a
+            // loop of its own, which only returns once it finds the release.
+            NSApplication.shared.postEvent(try event(.leftMouseUp), atStart: false)
+            window.sendEvent(try event(.leftMouseDown))
+            try await Task.sleep(for: .milliseconds(100))
             return [:]
+        },
+        "key": Command(args: "key=up|down|return|escape|<text>", help: "Send key presses to whatever has the focus in the front window (no menu shortcuts)") { a, _ in
+            guard let main = DebugScreenshot.mainWindow() else { throw DebugError.failed("no window") }
+            let window = main.attachedSheet ?? main
+            let special: [String: (UInt16, Int)] = [
+                "up": (126, NSUpArrowFunctionKey), "down": (125, NSDownArrowFunctionKey),
+                "return": (36, 13), "escape": (53, 27),
+            ]
+            let key = try a.string("key")
+            let presses = special[key].map { [($0.0, String(UnicodeScalar(UInt32($0.1))!))] } ?? key.map { (UInt16(0), String($0)) }
+            for (code, characters) in presses {
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    guard let event = NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                        isARepeat: false, keyCode: code
+                    ) else { throw DebugError.failed("no event") }
+                    window.sendEvent(event)
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return ["focus": window.firstResponder.map { String(describing: type(of: $0)) } ?? "none"]
         },
         "typing": Command(args: "on=true|false [room]", help: "Send a typing notice") { a, s in
             try await selectIfGiven(a, s)
@@ -314,6 +400,43 @@ enum DebugCommands {
             return [:]
         },
 
+        "dismiss_recovery_nudge": Command(args: "", help: "Dismiss the suggestion to set up recovery") { _, s in
+            s.dismissRecoverySuggestion()
+            return [:]
+        },
+
+        // Sessions (devices)
+        "refresh_devices": Command(args: "", help: "Load the account's sessions into devices.list") { _, s in
+            await s.refreshDevices()
+            if let error = s.devices.errorMessage { throw DebugError.failed(error) }
+            return [:]
+        },
+        "rename_device": Command(args: "device name", help: "Rename a session, by device ID") { a, s in
+            guard try await s.renameDevice(deviceId: a.string("device"), name: a.string("name")) else {
+                throw DebugError.failed(s.devices.errorMessage ?? "not renamed")
+            }
+            return [:]
+        },
+        "request_sign_out": Command(args: "device|all=true", help: "Open the confirmation to sign out another session, or all others") { a, s in
+            if a.bool("all") { s.requestSignOutOfOthers() } else { try s.requestSignOut(deviceIds: [a.string("device")]) }
+            guard s.devices.signOut != nil else { throw DebugError.notFound("no other session to sign out") }
+            return [:]
+        },
+        "confirm_sign_out": Command(args: "", help: "Confirm; devices.signOut.step then says what's needed, null when done") { _, s in
+            try requireSignOut(s)
+            await s.confirmSignOut()
+            return try signOutResult(s)
+        },
+        "submit_sign_out_password": Command(args: "password", help: "Answer the password step of a sign-out") { a, s in
+            try requireSignOut(s)
+            try await s.submitSignOutPassword(a.string("password"))
+            return try signOutResult(s)
+        },
+        "cancel_sign_out": Command(args: "", help: "Close the sign-out confirmation") { _, s in
+            s.cancelSignOut()
+            return [:]
+        },
+
         // Verification
         "request_verification": Command(args: "", help: "Start self-verification with another device") { _, s in
             await s.requestSelfVerification(); return [:]
@@ -340,6 +463,17 @@ enum DebugCommands {
             await s.refreshVerificationState(); return [:]
         },
     ]
+
+    // MARK: - Sign-out
+
+    static func requireSignOut(_ s: AppState) throws {
+        guard s.devices.signOut != nil else { throw DebugError.badRequest("no sign-out in progress") }
+    }
+
+    static func signOutResult(_ s: AppState) throws -> [String: Any] {
+        if let error = s.devices.signOut?.errorMessage { throw DebugError.failed(error) }
+        return ["done": s.devices.signOut == nil]
+    }
 
     // MARK: - Room / message resolution
 
@@ -377,11 +511,14 @@ enum DebugCommands {
         return id
     }
 
-    static func waitForRoom(_ id: String, in s: AppState, timeout: Double) async throws {
-        try await waitUntil(timeout: timeout, "room \(id) to appear") {
-            if s.rooms.contains(where: { $0.id == id }) { return true }
+    /// The name can sync later than the room, and `room=<name>` has to work in
+    /// the next command.
+    static func waitForRoom(_ id: String, named name: String, in s: AppState, timeout: Double) async throws {
+        let appeared = { @MainActor in s.rooms.contains { $0.id == id && $0.displayName == name } }
+        try await waitUntil(timeout: timeout, "room \(id) to appear as \"\(name)\"") {
+            if appeared() { return true }
             await s.refreshRooms()
-            return s.rooms.contains(where: { $0.id == id })
+            return appeared()
         }
     }
 

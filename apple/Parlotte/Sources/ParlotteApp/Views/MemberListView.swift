@@ -5,7 +5,11 @@ import SwiftUI
 struct MemberListView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    @State private var members: [RoomMemberInfo] = []
+    @State private var members = MemberList()
+    @State private var filter = ""
+    /// Our own power level here. Set with `members` instead of looked up by
+    /// each row, which would search the whole list every time.
+    @State private var myPowerLevel: Int64 = 0
     @State private var isLoading = true
     @State private var pendingKick: RoomMemberInfo?
     @State private var pendingBan: RoomMemberInfo?
@@ -14,11 +18,6 @@ struct MemberListView: View {
     @State private var showInvite = false
 
     let roomId: String
-
-    private var myPowerLevel: Int64 {
-        guard let me = appState.loggedInUserId else { return 0 }
-        return members.first(where: { $0.userId == me })?.powerLevel ?? 0
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,18 +77,31 @@ struct MemberListView: View {
                 Spacer()
                 ProgressView()
                 Spacer()
-            } else if members.isEmpty {
+            } else if members.members.isEmpty {
                 Spacer()
                 Text("No members found")
                     .foregroundStyle(AppColor.textTertiary)
                 Spacer()
             } else {
-                List(members, id: \.userId) { member in
-                    memberRow(member)
-                        .padding(.vertical, Spacing.xxs)
-                        .contextMenu { menuItems(for: member) }
+                TextField("Filter by name or user ID", text: $filter)
+                    .textFieldStyle(.roundedBorder)
+                    .padding(.horizontal, Spacing.lg)
+                    .padding(.vertical, Spacing.sm)
+
+                let shown = members.matching(filter)
+                if shown.isEmpty {
+                    Spacer()
+                    Text("No members match your filter")
+                        .foregroundStyle(AppColor.textTertiary)
+                    Spacer()
+                } else {
+                    List(shown, id: \.userId) { member in
+                        memberRow(member)
+                            .padding(.vertical, Spacing.xxs)
+                            .contextMenu { menuItems(for: member) }
+                    }
+                    .listStyle(.plain)
                 }
-                .listStyle(.plain)
             }
         }
         .frame(minWidth: 350, minHeight: 380)
@@ -152,7 +164,7 @@ struct MemberListView: View {
             MemberAvatar(userId: member.userId, size: 32)
 
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                Text(member.displayName ?? localpart(from: member.userId))
+                Text(member.shownName)
                     .font(.senderName)
 
                 if member.displayName != nil {
@@ -222,7 +234,9 @@ struct MemberListView: View {
     }
 
     private func loadMembers() async {
-        members = await appState.fetchRoomMembers(roomId: roomId)
+        let fetched = await appState.fetchRoomMembers(roomId: roomId)
+        members = await Task.detached(priority: .userInitiated) { MemberList(fetched) }.value
+        myPowerLevel = fetched.first { $0.userId == appState.loggedInUserId }?.powerLevel ?? 0
         isLoading = false
     }
 
@@ -265,13 +279,6 @@ struct MemberListView: View {
         pendingBan = nil
         await loadMembers()
         actionInFlight = false
-    }
-
-    private func localpart(from userId: String) -> String {
-        if userId.hasPrefix("@"), let colon = userId.firstIndex(of: ":") {
-            return String(userId[userId.index(after: userId.startIndex)..<colon])
-        }
-        return userId
     }
 
     private func roleBadgeColor(for role: String) -> Color {

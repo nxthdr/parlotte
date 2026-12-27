@@ -1,0 +1,163 @@
+import ParlotteE2EKit
+import Testing
+
+@Suite("Room tools", .serialized, .timeLimit(.minutes(4)))
+struct RoomToolsScenarios {
+    @Test("A room's notification mode follows the account to another device and decides the badge",
+          arguments: [false, true])
+    func notificationMode(isPublic: Bool) async throws {
+        // Private rooms are encrypted: the server can't see mentions there.
+        try await E2EWorld.run("notification mode \(isPublic ? "public" : "encrypted")") { w in
+            let user = try await w.user("alice")
+            async let laptopApp = w.app(for: user, device: "laptop")
+            async let phoneApp = w.app(for: user, device: "phone")
+            async let bobApp = w.app(for: w.user("bob"))
+            let (laptop, phone, bob) = try await (laptopApp, phoneApp, bobApp)
+
+            // The laptop never opens these rooms, so its badges count.
+            let created = try await bob.cmd("create_room", ["name": "Busy", "public": isPublic])
+            let busy = try #require(created["roomId"] as? String)
+            try await bob.cmd("invite", ["room": busy, "user": user.userId])
+            try await laptop.wait("rooms.*.id", "contains", busy)
+            try await laptop.cmd("join_room", ["room": busy])
+            try await laptop.wait("rooms.*.notificationMode", "eq", ["all"])
+            try await phone.wait("rooms.*.notificationMode", "eq", ["all"])
+            try await eventually("bob to see alice in the room") {
+                try await bob.powerLevels(room: busy)[user.userId] != nil
+            }
+
+            // The phone keeps the room open: it says when a message is there.
+            try await phone.open(busy)
+            try await phone.cmd("send_message", ["body": "hi from alice"])
+            try await bob.wait("messages.-1.body", "eq", "hi from alice")
+
+            /// Once the laptop knows of the newest message, badge or not.
+            func delivered(_ body: String) async throws {
+                try await phone.wait("messages.-1.body", "eq", body)
+                let ts = try #require(try await phone.int("messages.-1.timestampMs"))
+                try await laptop.wait("rooms.0.lastActivityTs", "gte", ts)
+            }
+            func send(_ body: String) async throws {
+                try await bob.cmd("send_message", ["room": busy, "body": body])
+                try await delivered(body)
+            }
+
+            try await send("one")
+            try await laptop.wait("rooms.0.unreadCount", "eq", 1)
+
+            try await phone.cmd("set_notification_mode", ["room": busy, "mode": "muted"])
+            try await phone.wait("rooms.0.notificationMode", "eq", "muted")
+            try await laptop.wait("rooms.0.notificationMode", "eq", "muted")
+            try await laptop.wait("rooms.0.unreadCount", "eq", 0)
+            try await send("two")
+            try #require(try await laptop.int("rooms.0.unreadCount") == 0)
+
+            try await laptop.cmd("set_notification_mode", ["room": busy, "mode": "mentions"])
+            try await phone.wait("rooms.0.notificationMode", "eq", "mentions")
+            try await send("three")
+            try #require(try await laptop.int("rooms.0.unreadCount") == 0)
+            // A reply mentions the author of the message it answers.
+            try await bob.cmd("reply", ["match": "hi from alice", "body": "hi yourself"])
+            try await laptop.wait("rooms.0.unreadCount", "eq", 1)
+
+            // Straight back and forth: the last choice is the one that stays.
+            try await laptop.cmd("set_notification_mode", ["room": busy, "mode": "muted"])
+            try await laptop.cmd("set_notification_mode", ["room": busy, "mode": "all"])
+            try await phone.wait("rooms.0.notificationMode", "eq", "all")
+            try await laptop.wait("rooms.0.unreadCount", "gte", 1)
+            let before = try #require(try await laptop.int("rooms.0.unreadCount"))
+            try await send("four")
+            try await laptop.wait("rooms.0.unreadCount", "gt", before)
+        }
+    }
+
+    @Test("The member list puts admins first and filters by name or user id")
+    func memberFilter() async throws {
+        try await E2EWorld.run("member filter") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Crew", owner: bob, member: alice)
+            try await alice.cmd("set_display_name", ["name": "Aaliyah"])
+
+            func members(_ filter: String) async throws -> [String] {
+                let found = try await alice.cmd("members", ["room": room, "filter": filter])["members"]
+                return (found as? [[String: Any]] ?? []).compactMap { $0["userId"] as? String }
+            }
+            // Bob made the room, so he comes before Aaliyah.
+            try await eventually("both members, bob first") {
+                try await members("") == [bob.user.userId, alice.user.userId]
+            }
+            try await eventually("alice found by her new name") {
+                try await members("aali") == [alice.user.userId]
+            }
+            try #require(try await members(bob.user.userId) == [bob.user.userId])
+            try #require(try await members("nobody here").isEmpty)
+        }
+    }
+
+    @Test("The quick switcher finds a room by a few letters and opens it")
+    func quickSwitcher() async throws {
+        try await E2EWorld.run("quick switcher") { w in
+            let alice = try await w.app(for: w.user("alice"))
+            let bob = try await w.user("bob")
+            for name in ["General", "Frontend Team"] {
+                try await alice.cmd("create_room", ["name": name])
+                try await alice.wait("rooms.*.displayName", "contains", name)
+            }
+            try await alice.cmd("create_dm", ["user": bob.userId])
+            try await alice.open("General")
+
+            try await alice.cmd("quick_switcher", ["action": "open"])
+            // Nothing typed: every room but the open one.
+            try await alice.wait("quickSwitcher.results.#", "eq", 2)
+            try await alice.cmd("quick_switcher", ["query": "bob"])
+            try await alice.wait("quickSwitcher.results.#", "eq", 1)
+
+            // Not "e": it can match the random hex at the end of bob's name.
+            try await alice.cmd("quick_switcher", ["query": "en"])
+            try await alice.wait("quickSwitcher.results", "eq", ["Frontend Team", "General"])
+            try await alice.cmd("quick_switcher", ["action": "down"])
+            try await alice.wait("quickSwitcher.highlighted", "eq", "General")
+
+            try await alice.cmd("quick_switcher", ["query": "ft", "action": "submit"])
+            try await alice.wait("selectedRoomName", "eq", "Frontend Team")
+            try await alice.wait("quickSwitcher.isOpen", "eq", false)
+
+            try await alice.cmd("quick_switcher", ["action": "open"])
+            try await alice.cmd("quick_switcher", ["action": "close"])
+            try await alice.wait("quickSwitcher.isOpen", "eq", false)
+            try #require(try await alice.string("selectedRoomName") == "Frontend Team")
+        }
+    }
+
+    @Test("Picking someone from the @ suggestions notifies them, and only them")
+    func mention() async throws {
+        try await E2EWorld.run("mention") { w in
+            async let carolApp = w.app(for: w.user("carol"))
+            let (alice, bob) = try await w.pair()
+            let carol = try await carolApp
+            try await alice.cmd("set_display_name", ["name": "Zoé Martin"])
+
+            // Alice and Carol join without opening the room, so badges count.
+            let room = try #require(try await bob.cmd("create_room", ["name": "Team"])["roomId"] as? String)
+            for app in [alice, carol] {
+                try await bob.cmd("invite", ["room": room, "user": app.user.userId])
+                try await app.wait("rooms.*.id", "contains", room)
+                try await app.cmd("join_room", ["room": room])
+                try await app.cmd("set_notification_mode", ["room": room, "mode": "mentions"])
+            }
+            try await eventually("bob to be offered alice by her name") {
+                try await bob.cmd("composer", ["room": room, "text": "hello @zo"])
+                return try await bob.strings("composer.suggestions") == [alice.user.userId]
+            }
+            try await bob.cmd("composer", ["action": "pick"])
+            try #require(try await bob.string("composer.text") == "hello @Zoé Martin ")
+            try await bob.cmd("composer", ["action": "send"])
+            try await bob.wait("composer.text", "eq", "")
+
+            try await alice.wait("rooms.0.unreadCount", "eq", 1)
+            let sent = try #require(try await bob.int("messages.-1.timestampMs"))
+            try await carol.wait("rooms.0.lastActivityTs", "gte", sent - 1000)
+            try #require(try await carol.int("rooms.0.unreadCount") == 0)
+        }
+    }
+}

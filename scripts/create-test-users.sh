@@ -7,20 +7,21 @@
 #
 # Usage:
 #   ./scripts/create-test-users.sh            # Register alice + bob (idempotent if absent)
-#   ./scripts/create-test-users.sh --reset    # Wipe Synapse volume first, then register
+#   ./scripts/create-test-users.sh --reset    # Wipe Synapse data first, then register
+#
+# Starts Synapse if it isn't running (scripts/synapse.sh). SYNAPSE_PORT picks another port.
 #
 # Credentials (printed at the end):
 #   alice / password123
 #   bob   / password123
-#   Homeserver: http://localhost:8008
+#   Homeserver: http://localhost:8008 (or SYNAPSE_PORT)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-COMPOSE_FILE="$PROJECT_ROOT/tests/integration/docker-compose.yml"
 
-HOMESERVER="http://localhost:8008"
+HOMESERVER="http://localhost:${SYNAPSE_PORT:-8008}"
 PASSWORD="password123"
 USERS=(alice bob)
 
@@ -38,7 +39,7 @@ for arg in "$@"; do
     case "$arg" in
         --reset) RESET=1 ;;
         -h|--help)
-            sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -49,26 +50,10 @@ for arg in "$@"; do
 done
 
 if [ "$RESET" = "1" ]; then
-    log "Wiping Synapse volume..."
-    docker compose -f "$COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1 || true
+    log "Wiping Synapse data..."
+    "$PROJECT_ROOT/scripts/synapse.sh" down
 fi
-
-log "Starting Synapse (if not already running)..."
-docker compose -f "$COMPOSE_FILE" up -d >/dev/null
-
-log "Waiting for Synapse to be ready..."
-MAX_RETRIES=30
-RETRY=0
-until curl -fsSL "$HOMESERVER/health" >/dev/null 2>&1; do
-    RETRY=$((RETRY + 1))
-    if [ "$RETRY" -ge "$MAX_RETRIES" ]; then
-        err "Synapse did not become healthy after ${MAX_RETRIES} attempts"
-        docker compose -f "$COMPOSE_FILE" logs synapse
-        exit 1
-    fi
-    sleep 2
-done
-log "Synapse is ready."
+"$PROJECT_ROOT/scripts/synapse.sh" up
 
 register() {
     local username="$1"

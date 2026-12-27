@@ -72,6 +72,14 @@ public final class AppState {
     /// Drives a post-login prompt urging the user to enter their recovery key.
     /// Cleared when the user enters the key or explicitly dismisses.
     public var isPromptingRecoveryEntry = false
+    /// Accounts that dismissed the suggestion to set up recovery; see
+    /// `AppState+RecoveryNudge.swift`. Persisted per-profile.
+    var recoveryNudgeDismissedBy: Set<String> = [] {
+        didSet {
+            guard recoveryNudgeDismissedBy != oldValue else { return }
+            Self.defaults.set(recoveryNudgeDismissedBy.sorted(), forKey: key("recoveryNudgeDismissedBy"))
+        }
+    }
     /// Set when logout detects this is the only device AND recovery isn't enabled.
     /// Drives a confirmation dialog before the logout actually proceeds.
     public var isConfirmingLastDeviceLogout = false
@@ -84,6 +92,9 @@ public final class AppState {
     /// `true` while any reset step is in flight (begin/finish/cancel). Used to
     /// disable the reset button and show a progress indicator.
     public var isResettingIdentity = false
+
+    /// The account's sessions; see `AppState+Devices.swift`.
+    public internal(set) var devices = DevicesState()
 
     // Device verification (cross-signing via SAS)
     /// Metadata about the active verification (incoming or outgoing). Non-nil
@@ -124,8 +135,20 @@ public final class AppState {
     /// Prior `unreadCount` per room, captured after the previous `refreshRooms`.
     /// Used to compute deltas and suppress the initial-sync flood.
     private var previousUnreadCounts: [String: UInt64] = [:]
+    /// Each room's notification mode at that same refresh. A mode change also
+    /// changes what the unread count counts, so counts are only comparable
+    /// while the mode stays the same.
+    private var previousNotificationModes: [String: RoomNotificationMode] = [:]
+    /// Notification modes the user chose that the server hasn't accepted yet.
+    private var pendingNotificationModes: [String: RoomNotificationMode] = [:]
 
     public var rooms: [RoomInfo] = []
+    /// The Cmd+K panel; nil when closed.
+    public var quickSwitcher: QuickSwitcher?
+    /// Asks the open room's composer to take the keyboard; it resets this.
+    public var wantsComposerFocus = false
+    /// The open room's composer; emptied when another room opens.
+    public var composer = Composer()
     public var selectedRoomId: String? {
         didSet {
             // Cancel typing indicator for the room we're leaving
@@ -138,6 +161,7 @@ public final class AppState {
             // view state so a stale snapshot can never paint the new room.
             client?.stopTimeline()
             messages = []
+            composer = Composer()
             lastReceiptEventId = nil
             // A freshly-opened room may have older history to page in; the
             // first back-pagination updates this from the timeline.
@@ -165,12 +189,12 @@ public final class AppState {
     /// epoch before its `await`; if it changed by the time the call returns,
     /// the session was torn down underneath it and the result must be dropped
     /// instead of repopulating logged-out state.
-    private var sessionEpoch = 0
+    private(set) var sessionEpoch = 0
 
     /// True if work that captured `epoch` before an await should discard its
     /// result because the session was reset during the suspension (logout /
     /// token invalidation). Used by the room-list refresh.
-    private func isStaleEpoch(_ epoch: Int) -> Bool {
+    func isStaleEpoch(_ epoch: Int) -> Bool {
         epoch != sessionEpoch
     }
     /// The room's messages, oldest-first. Owned entirely by the matrix-sdk
@@ -250,11 +274,15 @@ public final class AppState {
         if let enabled = Self.defaults.object(forKey: "parlotte.\(profile).notificationsEnabled") as? Bool {
             self.notificationsEnabled = enabled
         }
+        self.recoveryNudgeDismissedBy = Set(
+            Self.defaults.stringArray(forKey: "parlotte.\(profile).recoveryNudgeDismissedBy") ?? []
+        )
     }
 
     public func detectLoginMethods() async {
+        // Leaves `errorMessage` alone: this runs as soon as the login screen
+        // appears, where it may say why the session just ended.
         isDetectingLoginMethods = true
-        errorMessage = nil
 
         let requestedURL = homeserverURL
         do {
@@ -564,15 +592,21 @@ public final class AppState {
         recoveryState = .unknown
         pendingRecoveryKey = nil
         recoveryErrorMessage = nil
+        isUpdatingRecovery = false
         isPromptingRecoveryEntry = false
         resetIdentityApprovalUrl = nil
         isResettingIdentity = false
+        devices = DevicesState()
         activeVerification = nil
         verificationStateValue = nil
         verificationErrorMessage = nil
         isProcessingVerification = false
         mediaCache.removeAllObjects()
         previousUnreadCounts = [:]
+        previousNotificationModes = [:]
+        pendingNotificationModes = [:]
+        quickSwitcher = nil
+        wantsComposerFocus = false
     }
 
     public func logout() async {
@@ -613,6 +647,15 @@ public final class AppState {
             let serverUnreadCounts = Dictionary(
                 uniqueKeysWithValues: updated.map { ($0.id, $0.unreadCount) }
             )
+            let serverNotificationModes = Dictionary(
+                uniqueKeysWithValues: updated.compactMap { room in room.notificationMode.map { (room.id, $0) } }
+            )
+            // Keep showing a choice the server hasn't confirmed yet.
+            for idx in updated.indices {
+                if let mode = pendingNotificationModes[updated[idx].id] {
+                    updated[idx].applyNotificationMode(mode)
+                }
+            }
 
             var hasNewMessages = false
             if let selected = selectedRoomId,
@@ -622,6 +665,7 @@ public final class AppState {
             }
             rooms = updated
             previousUnreadCounts = serverUnreadCounts
+            previousNotificationModes = serverNotificationModes
 
             await dispatchNotifications(for: candidates)
 
@@ -633,7 +677,8 @@ public final class AppState {
     }
 
     /// Rooms with an `unreadCount` strictly greater than the value captured
-    /// on the previous refresh. Rooms without a prior value (the first sync
+    /// on the previous refresh. The count already follows the room's
+    /// notification mode (0 when muted, only mentions in mentions-only). Rooms without a prior value (the first sync
     /// or a freshly joined room) are skipped to avoid spamming the user with
     /// historical counts. The currently-selected room is also skipped while
     /// the app has focus, since the user is actively reading it.
@@ -644,6 +689,9 @@ public final class AppState {
         for room in updated where !room.isInvited {
             guard let prev = previousUnreadCounts[room.id] else { continue }
             guard room.unreadCount > prev else { continue }
+            // Unmuting reveals old unread messages; they aren't news.
+            guard room.notificationMode == previousNotificationModes[room.id] else { continue }
+            if pendingNotificationModes[room.id] == .muted { continue }
             if room.id == selectedRoomId && appIsActive { continue }
             result.append((room.id, room.displayName))
         }
@@ -822,7 +870,7 @@ public final class AppState {
         return "application/octet-stream"
     }
 
-    public func sendMessage(body: String) async {
+    public func sendMessage(body: String, mentions: [String] = []) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -830,7 +878,7 @@ public final class AppState {
         // The timeline produces a local echo immediately and a fresh snapshot
         // follows, so we don't manage an optimistic placeholder ourselves.
         do {
-            try await client.timelineSendMessage(roomId: roomId, body: trimmed)
+            try await client.timelineSendMessage(roomId: roomId, body: trimmed, mentions: mentions)
         } catch {
             errorMessage = error.displayMessage
         }
@@ -875,16 +923,6 @@ public final class AppState {
         return (try? await client.searchUsers(term: trimmed, limit: limit)) ?? []
     }
 
-    public func fetchPublicRooms() async -> [PublicRoomInfo] {
-        guard let client else { return [] }
-        do {
-            return try await client.publicRooms()
-        } catch {
-            errorMessage = error.displayMessage
-            return []
-        }
-    }
-
     public func joinRoom(roomId: String) async {
         guard let client else { return }
         do {
@@ -916,13 +954,13 @@ public final class AppState {
         }
     }
 
-    public func sendReply(eventId: String, body: String) async {
+    public func sendReply(eventId: String, body: String, mentions: [String] = []) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         do {
-            try await client.timelineSendReply(roomId: roomId, inReplyTo: eventId, body: trimmed)
+            try await client.timelineSendReply(roomId: roomId, inReplyTo: eventId, body: trimmed, mentions: mentions)
         } catch {
             errorMessage = error.displayMessage
         }
@@ -1060,6 +1098,47 @@ public final class AppState {
         }
 
         isUpdatingRoomSettings = false
+    }
+
+    /// Choose what a room notifies about, on all of the user's devices.
+    /// Shown at once; goes back to the last accepted mode on failure. If the
+    /// user changes their mind while a change is being sent, only their latest
+    /// choice is sent next, so the server can't end up with an older one.
+    public func setNotificationMode(roomId: String, mode: RoomNotificationMode) async {
+        guard let client,
+              let room = rooms.first(where: { $0.id == roomId }),
+              let shown = room.notificationMode, shown != mode else { return }
+        let alreadySending = pendingNotificationModes[roomId] != nil
+        pendingNotificationModes[roomId] = mode
+        showNotificationMode(mode, roomId: roomId)
+        guard !alreadySending else { return }
+
+        let epoch = sessionEpoch
+        var accepted = shown
+        var failure: Error?
+        while let wanted = pendingNotificationModes[roomId], wanted != accepted {
+            do {
+                try await client.setRoomNotificationMode(roomId: roomId, mode: wanted)
+                accepted = wanted
+                failure = nil
+            } catch {
+                failure = error
+            }
+            guard !isStaleEpoch(epoch) else { return }
+            if failure != nil, pendingNotificationModes[roomId] == wanted { break }
+        }
+        pendingNotificationModes[roomId] = nil
+        showNotificationMode(accepted, roomId: roomId)
+        // The unread badge counts something else now.
+        await refreshRooms()
+        if let failure, !isStaleEpoch(epoch) {
+            errorMessage = failure.displayMessage
+        }
+    }
+
+    private func showNotificationMode(_ mode: RoomNotificationMode, roomId: String) {
+        guard let idx = rooms.firstIndex(where: { $0.id == roomId }) else { return }
+        rooms[idx].applyNotificationMode(mode)
     }
 
     public func inviteUser(userId: String) async {
@@ -1270,33 +1349,47 @@ public final class AppState {
     }
 
     public func refreshRecoveryState() async {
-        guard let client else { return }
-        recoveryState = await client.recoveryState()
+        // An operation in flight sets the outcome itself.
+        guard let client, !isUpdatingRecovery, !isResettingIdentity else { return }
+        let epoch = sessionEpoch
+        let state = await client.recoveryState()
+        guard !isStaleEpoch(epoch), !isUpdatingRecovery, !isResettingIdentity,
+              state != recoveryState else { return }
+        recoveryState = state
     }
 
     public func enableRecovery() async {
         guard let client, !isUpdatingRecovery else { return }
+        // A recovery key must never surface in the next account's session.
+        let epoch = sessionEpoch
         isUpdatingRecovery = true
         recoveryErrorMessage = nil
-        do {
-            let key = try await client.enableRecovery(passphrase: nil)
-            pendingRecoveryKey = key
-            recoveryState = await client.recoveryState()
-        } catch {
-            recoveryErrorMessage = error.displayMessage
-            recoveryState = await client.recoveryState()
+        let result: Result<String, Error>
+        do { result = .success(try await client.enableRecovery(passphrase: nil)) } catch { result = .failure(error) }
+        let state = await client.recoveryState()
+        guard !isStaleEpoch(epoch) else { return }
+        switch result {
+        case .success(let key): pendingRecoveryKey = key
+        case .failure(let error): recoveryErrorMessage = error.displayMessage
         }
+        recoveryState = state
         isUpdatingRecovery = false
     }
 
     public func disableRecovery() async {
         guard let client, !isUpdatingRecovery else { return }
+        let epoch = sessionEpoch
         isUpdatingRecovery = true
         recoveryErrorMessage = nil
         do {
             try await client.disableRecovery()
-            recoveryState = await client.recoveryState()
+            let state = await client.recoveryState()
+            guard !isStaleEpoch(epoch) else { return }
+            // Turned off on purpose: don't suggest it again.
+            dismissRecoverySuggestion()
+            recoveryState = state
         } catch {
+            guard !isStaleEpoch(epoch) else { return }
             recoveryErrorMessage = error.displayMessage
         }
         isUpdatingRecovery = false
@@ -1313,10 +1406,13 @@ public final class AppState {
         guard let client, !isUpdatingRecovery else { return false }
         isUpdatingRecovery = true
         recoveryErrorMessage = nil
+        let epoch = sessionEpoch
         var accepted = false
         do {
             try await client.recover(recoveryKey: recoveryKey)
-            recoveryState = await client.recoveryState()
+            let state = await client.recoveryState()
+            guard !isStaleEpoch(epoch) else { return false }
+            recoveryState = state
             isPromptingRecoveryEntry = false
             accepted = true
             // Recovery imports the backup decryption key; the room (megolm)
@@ -1328,8 +1424,10 @@ public final class AppState {
             try? await client.syncOnce()
             await refreshRooms()
         } catch {
+            guard !isStaleEpoch(epoch) else { return false }
             recoveryErrorMessage = error.displayMessage
         }
+        guard !isStaleEpoch(epoch) else { return false }
         isUpdatingRecovery = false
         return accepted
     }
@@ -1340,13 +1438,17 @@ public final class AppState {
     /// key was lost or is stale.
     public func resetRecoveryKey() async {
         guard let client, !isUpdatingRecovery else { return }
+        let epoch = sessionEpoch
         isUpdatingRecovery = true
         recoveryErrorMessage = nil
         do {
             let key = try await client.resetRecoveryKey()
+            let state = await client.recoveryState()
+            guard !isStaleEpoch(epoch) else { return }
             pendingRecoveryKey = key
-            recoveryState = await client.recoveryState()
+            recoveryState = state
         } catch {
+            guard !isStaleEpoch(epoch) else { return }
             recoveryErrorMessage = error.displayMessage
         }
         isUpdatingRecovery = false
@@ -1386,16 +1488,21 @@ public final class AppState {
     /// fresh recovery key surfaced via `pendingRecoveryKey`.
     public func finishResetIdentity() async {
         guard let client, !isResettingIdentity else { return }
+        let epoch = sessionEpoch
         isResettingIdentity = true
         recoveryErrorMessage = nil
         do {
             let key = try await client.finishResetIdentity()
+            let state = await client.recoveryState()
+            guard !isStaleEpoch(epoch) else { return }
             resetIdentityApprovalUrl = nil
             pendingRecoveryKey = key
-            recoveryState = await client.recoveryState()
+            recoveryState = state
         } catch {
+            let state = await client.recoveryState()
+            guard !isStaleEpoch(epoch) else { return }
             recoveryErrorMessage = error.displayMessage
-            recoveryState = await client.recoveryState()
+            recoveryState = state
         }
         isResettingIdentity = false
     }
@@ -1428,9 +1535,14 @@ public final class AppState {
         // A successful tick means we're connected; clear the retry budget so a
         // later isolated failure gets a fresh set of restart attempts.
         syncRestartAttempts = 0
+        let epoch = sessionEpoch
         await refreshVerificationState()
         await refreshIgnoredUsers()
+        // Recovery may have been set up from another device.
+        await refreshRecoveryState()
         await refreshRooms()
+        // The session may have ended during any of these.
+        guard !isStaleEpoch(epoch) else { return }
         // The first tick has now populated the room list from the initial
         // /sync; the UI can stop showing the "connecting" placeholder.
         hasCompletedInitialSync = true
@@ -1494,15 +1606,17 @@ public final class AppState {
     /// Invoked when the server returns `M_UNKNOWN_TOKEN`. Both paths require a
     /// fresh login. We clear all in-memory state (so the next user on this
     /// machine can't see the previous account's rooms/messages) and the saved
-    /// session tokens, but preserve the encrypted store so a re-login can still
-    /// restore E2EE history.
+    /// session tokens. The store goes too when the device itself is gone, e.g.
+    /// signed out from another one because this Mac was lost: its keys are of
+    /// no use to a new login, only to whoever has the Mac.
     func handleUnknownToken(softLogout: Bool) {
         resetInMemorySessionState()
         clearSavedOidcSession()
         clearSavedSession()
+        if !softLogout { clearStore() }
         errorMessage = softLogout
             ? "Your session expired. Please sign in again."
-            : "Your session was invalidated by the server. Please sign in again."
+            : "This session was signed out. Please sign in again."
     }
 
     /// Wipe everything this profile persisted locally (saved session, OIDC
@@ -1512,6 +1626,7 @@ public final class AppState {
         clearSavedOidcSession()
         clearSavedSession()
         clearStore()
+        recoveryNudgeDismissedBy = []
     }
 
     func clearStore() {

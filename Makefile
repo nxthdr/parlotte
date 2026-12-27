@@ -8,11 +8,24 @@
 #   make alice / make bob    # launch a single profile (use two terminals)
 #   make test                # fast Rust unit tests (no Docker)
 #   make e2e                 # real app instances end-to-end against Synapse
+#   make check               # everything above plus lint, one line per step
+#
+# Builds take a machine-wide lock (scripts/build-lock.sh), so several checkouts
+# can build at once without exhausting RAM.
 
 APPLE_DIR   := apple/Parlotte
-COMPOSE     := docker compose -f tests/integration/docker-compose.yml
+LOCK        := $(CURDIR)/scripts/build-lock.sh
+export PARLOTTE_HOMESERVER ?= http://localhost:$(or $(SYNAPSE_PORT),8008)
 
 .DEFAULT_GOAL := help
+
+.PHONY: check
+check: ## Run every check, one line per step (STEPS="fmt clippy" for some)
+	@./scripts/check.sh $(STEPS)
+
+.PHONY: worktree
+worktree: ## Prepare this git worktree to build (NAME=x creates .claude/worktrees/x first)
+	./scripts/worktree.sh $(NAME) $(BASE)
 
 # ----------------------------------------------------------------------------
 # Rust core
@@ -20,14 +33,14 @@ COMPOSE     := docker compose -f tests/integration/docker-compose.yml
 
 .PHONY: build
 build: ## Build the Rust workspace
-	cargo build
+	$(LOCK) cargo build
 
 .PHONY: test
 test: ## Run Rust unit tests (core + ffi, no Docker)
-	cargo test -p parlotte-core -p parlotte-ffi
+	$(LOCK) cargo test -p parlotte-core -p parlotte-ffi
 
 .PHONY: test-integration
-test-integration: ## Run integration tests against Synapse in Docker
+test-integration: ## Run integration tests against local Synapse
 	./scripts/run-integration-tests.sh --test-threads=1
 
 .PHONY: fmt
@@ -36,7 +49,7 @@ fmt: ## Format Rust code
 
 .PHONY: clippy
 clippy: ## Lint Rust code (warnings are errors)
-	cargo clippy --all-targets -- -D warnings
+	$(LOCK) cargo clippy --all-targets -- -D warnings
 
 # ----------------------------------------------------------------------------
 # Apple build
@@ -46,18 +59,22 @@ clippy: ## Lint Rust code (warnings are errors)
 bindings: ## Build the Rust static lib + regenerate Swift bindings
 	./scripts/build-apple.sh
 
+.PHONY: bindings-debug
+bindings-debug: ## Same, as a debug build (shares its cache with the Rust tests)
+	./scripts/build-apple.sh debug
+
 .PHONY: app
 app: ## Build a real Parlotte.app bundle (notifications/keychain work)
 	./scripts/build-app.sh
 
 .PHONY: e2e
 e2e: synapse ## End-to-end scenarios: real headless app instances vs local Synapse (FILTER=Messaging)
-	cd $(APPLE_DIR) && swift build --product Parlotte && \
-		swift run E2ERunner $(if $(FILTER),--filter $(FILTER),)
+	cd $(APPLE_DIR) && $(LOCK) swift build --product Parlotte && \
+		$(LOCK) swift run E2ERunner $(if $(FILTER),--filter $(FILTER),)
 
 .PHONY: test-swift
-test-swift: bindings ## Run the Swift state-management tests (no Xcode)
-	cd $(APPLE_DIR) && swift run TestRunner
+test-swift: bindings-debug ## Run the Swift state-management tests (no Xcode)
+	cd $(APPLE_DIR) && $(LOCK) swift run TestRunner
 
 # ----------------------------------------------------------------------------
 # Run the app
@@ -76,16 +93,16 @@ run: bindings ## Run the macOS app (default profile, debug logging)
 # ----------------------------------------------------------------------------
 
 .PHONY: synapse
-synapse: ## Start local Synapse (Docker), wait for ready, register alice + bob
+synapse: ## Reuse or start local Synapse (Docker, else native), register alice + bob
 	./scripts/create-test-users.sh
 
 .PHONY: synapse-reset
-synapse-reset: ## Wipe the Synapse volume, restart, and re-register alice + bob
+synapse-reset: ## Wipe Synapse's data, restart, and re-register alice + bob
 	./scripts/create-test-users.sh --reset
 
 .PHONY: synapse-down
-synapse-down: ## Stop Synapse and delete its data volume
-	$(COMPOSE) down -v --remove-orphans
+synapse-down: ## Stop Synapse and delete its data
+	./scripts/synapse.sh down
 
 .PHONY: alice
 alice: bindings ## Run the app as alice (run in its own terminal)
@@ -97,9 +114,9 @@ bob: bindings ## Run the app as bob (run in its own terminal)
 
 .PHONY: pair
 pair: bindings synapse ## Synapse up + register users, then launch alice (background) and bob (foreground)
-	cd $(APPLE_DIR) && swift build
+	cd $(APPLE_DIR) && $(LOCK) swift build
 	@echo ""
-	@echo "Launching two instances. Log in at http://localhost:8008 as alice/bob (password: password123)."
+	@echo "Launching two instances. Log in at $(PARLOTTE_HOMESERVER) as alice/bob (password: password123)."
 	@echo "Quit bob to return to this terminal; alice keeps running until you quit its window."
 	@echo ""
 	cd $(APPLE_DIR) && export PARLOTTE_INSECURE_TEST_SECRETS=1 && \

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# One build at a time per machine (see build-lock.sh).
+if [ -z "${PARLOTTE_BUILD_LOCK_HELD:-}" ] && command -v lockf >/dev/null; then
+    exec "$(dirname "$0")/build-lock.sh" "$0" "$@"
+fi
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Parlotte ships Apple Silicon only (arm64). The Rust core statically links the
 # entire matrix-sdk tree (~150 MB of code), so shipping a universal binary
@@ -20,10 +25,9 @@ err() { echo -e "${RED}[build-apple]${NC} $*" >&2; }
 
 cd "$REPO_ROOT"
 
-# Match the deployment target to the Swift package's minimum (macOS 14).
-# Without this, the Rust lib inherits the host SDK version, causing
+# MACOSX_DEPLOYMENT_TARGET comes from .cargo/config.toml, for every cargo
+# command. Without it the Rust lib inherits the host SDK version, causing
 # "built for newer macOS" linker warnings when linking into the app.
-export MACOSX_DEPLOYMENT_TARGET="14.0"
 
 if [ "$BUILD_MODE" = "debug" ]; then
     CARGO_MODE_FLAG=""
@@ -33,16 +37,27 @@ else
     MODE_DIR="release"
 fi
 
+HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+
 # Step 1: Build the Rust static library for each architecture.
 PER_ARCH_LIBS=()
 for triple in "${TARGET_TRIPLES[@]}"; do
     log "Building Rust static library ($BUILD_MODE, $triple)..."
     # Idempotent; ensures the target is present on a fresh machine / CI.
     rustup target add "$triple" >/dev/null 2>&1 || true
+    # `--target` puts output in its own directory even for the host, which
+    # would compile matrix-sdk a second time next to `cargo test`'s copy.
+    if [ "$triple" = "$HOST_TRIPLE" ]; then
+        TARGET_FLAG=""
+        out_dir="$REPO_ROOT/target/$MODE_DIR"
+    else
+        TARGET_FLAG="--target $triple"
+        out_dir="$REPO_ROOT/target/$triple/$MODE_DIR"
+    fi
     # shellcheck disable=SC2086
-    cargo build -p parlotte-ffi $CARGO_MODE_FLAG --target "$triple"
+    cargo build -p parlotte-ffi $CARGO_MODE_FLAG $TARGET_FLAG
 
-    lib="$REPO_ROOT/target/$triple/$MODE_DIR/lib${FFI_LIB_NAME}.a"
+    lib="$out_dir/lib${FFI_LIB_NAME}.a"
     if [ ! -f "$lib" ]; then
         err "Static library not found at $lib"
         exit 1
@@ -66,7 +81,10 @@ STAGING="$REPO_ROOT/target/uniffi-staging"
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
 
-cargo run -p parlotte-ffi --bin uniffi-bindgen generate \
+# Same mode as the library: a debug bindgen next to a release library would
+# compile the whole dependency tree again.
+# shellcheck disable=SC2086
+cargo run -p parlotte-ffi $CARGO_MODE_FLAG --bin uniffi-bindgen generate \
     --library "${PER_ARCH_LIBS[0]}" \
     --language swift \
     --out-dir "$STAGING"
@@ -83,6 +101,8 @@ log "Generated: $(ls "$STAGING" | tr '\n' ' ')"
 log "Copying generated files to ParlotteSDK..."
 FFI_SOURCES="$REPO_ROOT/apple/ParlotteSDK/Sources/ParlotteFFI"
 mkdir -p "$FFI_SOURCES"
+# Always a fresh copy, even if unchanged: SwiftPM doesn't track the static
+# library, and only relinks the app because this file's modification time moved.
 cp "$STAGING/${FFI_LIB_NAME}.swift" "$FFI_SOURCES/"
 
 # Step 5: Set up the C headers for the FFI module

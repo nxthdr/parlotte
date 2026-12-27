@@ -1,3 +1,5 @@
+use crate::notifications::RoomNotificationMode;
+
 /// Summary information about a joined or invited room.
 #[derive(Debug, Clone)]
 pub struct RoomInfo {
@@ -15,12 +17,15 @@ pub struct RoomInfo {
     pub topic: Option<String>,
     /// Whether this is a pending invite (not yet joined).
     pub is_invited: bool,
-    /// Number of unread notifications in this room.
+    /// Number of unread notifications in this room, as its notification mode
+    /// defines them: always 0 when muted, only mentions in mentions-only.
     pub unread_count: u64,
     /// Timestamp (ms since the Unix epoch) of the room's latest known event,
     /// used to order the room list most-recent-first. `None` when no event is
     /// known yet (e.g. a fresh invite, or a room not yet hydrated).
     pub last_activity_ts: Option<u64>,
+    /// What this room notifies about. `None` for invites.
+    pub notification_mode: Option<RoomNotificationMode>,
 }
 
 /// Sort the room list for display: pending invites first (above everything
@@ -50,6 +55,14 @@ pub struct PublicRoomInfo {
     pub member_count: u64,
     /// The canonical room alias (e.g., `#general:example.com`).
     pub alias: Option<String>,
+}
+
+/// One page of a server's public room directory.
+#[derive(Debug, Clone)]
+pub struct PublicRoomsPage {
+    pub rooms: Vec<PublicRoomInfo>,
+    /// Pass it back to get the next page; `None` on the last one.
+    pub next_batch: Option<String>,
 }
 
 /// Information about a room member.
@@ -94,6 +107,7 @@ mod tests {
             is_invited: false,
             unread_count: 0,
             last_activity_ts: Some(1_000),
+            notification_mode: None,
         };
         assert_eq!(room.id, "!abc:example.com");
         assert_eq!(room.display_name, "Test Room");
@@ -116,6 +130,7 @@ mod tests {
             is_invited: false,
             unread_count: 0,
             last_activity_ts: None,
+            notification_mode: None,
         };
         assert!(!room.is_encrypted);
         assert!(room.is_public);
@@ -135,6 +150,7 @@ mod tests {
             is_invited: false,
             unread_count: 0,
             last_activity_ts: None,
+            notification_mode: None,
         };
         let cloned = room.clone();
         assert_eq!(room.id, cloned.id);
@@ -156,6 +172,7 @@ mod tests {
             is_invited,
             unread_count: 0,
             last_activity_ts,
+            notification_mode: None,
         }
     }
 

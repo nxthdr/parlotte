@@ -8,6 +8,7 @@ struct RoomListView: View {
     @State private var showNewDM = false
     @State private var showExploreRooms = false
     @State private var showProfile = false
+    @State private var showRecovery = false
 
     var body: some View {
         @Bindable var appState = appState
@@ -103,6 +104,8 @@ struct RoomListView: View {
             // it visible.
             .contentMargins(.top, Spacing.sm, for: .scrollContent)
 
+            RecoveryNudge { showRecovery = true }
+
             Divider()
                 .opacity(0.3)
 
@@ -156,6 +159,10 @@ struct RoomListView: View {
             ProfileView()
                 .environment(appState)
         }
+        .sheet(isPresented: $showRecovery) {
+            ProfileView(opensAtRecovery: true)
+                .environment(appState)
+        }
         .sheet(isPresented: $showCreateRoom) {
             CreateRoomView()
                 .environment(appState)
@@ -180,6 +187,17 @@ struct RoomListView: View {
                 bottom: Spacing.xs,
                 trailing: Spacing.sm
             ))
+            .contextMenu {
+                if let mode = room.notificationMode {
+                    Picker("Notifications", selection: Binding(
+                        get: { mode },
+                        set: { new in Task { await appState.setNotificationMode(roomId: room.id, mode: new) } }
+                    )) {
+                        ForEach(RoomNotificationMode.choices, id: \.self) { Text($0.label) }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
     }
 
     private func localpart(from userId: String) -> String {
@@ -221,6 +239,8 @@ private struct RoomRow: View {
     let room: RoomInfo
     let isSelected: Bool
 
+    private var isMuted: Bool { room.notificationMode == .muted }
+
     var body: some View {
         HStack(spacing: Spacing.md) {
             RoomAvatar(
@@ -234,10 +254,18 @@ private struct RoomRow: View {
                 HStack {
                     Text(room.displayName)
                         .font(.roomName)
-                        .foregroundStyle(AppColor.textPrimary)
+                        .foregroundStyle(isMuted ? AppColor.textSecondary : AppColor.textPrimary)
                         .lineLimit(1)
 
                     Spacer()
+
+                    if isMuted {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(AppColor.textTertiary)
+                            .help("Muted")
+                            .accessibilityLabel("Muted")
+                    }
 
                     if room.isInvited {
                         Text("Invite")

@@ -97,10 +97,10 @@ public actor MatrixClient {
         }.value
     }
 
-    public func publicRooms() async throws -> [PublicRoomInfo] {
+    public func publicRooms(search: String, since: String?, limit: UInt32) async throws -> PublicRoomsPage {
         let ffi = self.ffi
         return try await runBlocking {
-            try ffi.publicRooms()
+            try ffi.publicRooms(search: search, since: since, limit: limit)
         }.value
     }
 
@@ -325,6 +325,13 @@ public actor MatrixClient {
         }.value
     }
 
+    public func setRoomNotificationMode(roomId: String, mode: RoomNotificationMode) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.setRoomNotificationMode(roomId: roomId, mode: mode)
+        }.value
+    }
+
     public func setUserPowerLevel(roomId: String, userId: String, level: Int64) async throws {
         let ffi = self.ffi
         try await runBlocking {
@@ -408,17 +415,17 @@ public actor MatrixClient {
         }.value
     }
 
-    public func timelineSendMessage(roomId: String, body: String) async throws {
+    public func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.timelineSendMessage(roomId: roomId, body: body)
+            try ffi.timelineSendMessage(roomId: roomId, body: body, mentions: mentions)
         }.value
     }
 
-    public func timelineSendReply(roomId: String, inReplyTo: String, body: String) async throws {
+    public func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.timelineSendReply(roomId: roomId, inReplyTo: inReplyTo, body: body)
+            try ffi.timelineSendReply(roomId: roomId, inReplyTo: inReplyTo, body: body, mentions: mentions)
         }.value
     }
 
@@ -497,6 +504,23 @@ public actor MatrixClient {
         return try await runBlocking {
             try ffi.isLastDevice()
         }.value
+    }
+
+    // MARK: - Devices
+
+    public func devices() async throws -> [DeviceInfo] {
+        let ffi = self.ffi
+        return try await runBlocking { try ffi.devices() }.value
+    }
+
+    public func renameDevice(deviceId: String, name: String) async throws {
+        let ffi = self.ffi
+        try await runBlocking { try ffi.renameDevice(deviceId: deviceId, name: name) }.value
+    }
+
+    public func signOutDevices(deviceIds: [String], auth: SignOutAuth?) async throws -> SignOutOutcome {
+        let ffi = self.ffi
+        return try await runBlocking { try ffi.signOutDevices(deviceIds: deviceIds, auth: auth) }.value
     }
 
     // MARK: - Verification

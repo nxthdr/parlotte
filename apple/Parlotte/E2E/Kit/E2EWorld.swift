@@ -90,7 +90,13 @@ public final class E2EWorld: @unchecked Sendable {
         await withTaskGroup(of: Void.self) { group in
             for app in allApps { group.addTask { await app.shutdown() } }
         }
+        let defaults = UserDefaults(suiteName: "Parlotte")
         for app in allApps {
+            // Preferences that outlive a logout. They pile up in one file that
+            // every launch reads.
+            for key in defaults?.dictionaryRepresentation().keys ?? [:].keys where key.hasPrefix("parlotte.\(app.profile).") {
+                defaults?.removeObject(forKey: key)
+            }
             // Drop the per-profile SDK store + secrets; the run is over.
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             try? FileManager.default.removeItem(at: support.appendingPathComponent("Parlotte/\(app.profile)"))

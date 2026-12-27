@@ -21,8 +21,8 @@ use futures_util::{pin_mut, StreamExt};
 use matrix_sdk::ruma::events::room::message::{
     RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
-use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
-use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId};
+use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, Mentions};
+use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId, UserId};
 use matrix_sdk::Client;
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
@@ -208,13 +208,15 @@ impl TimelineManager {
         runtime: &tokio::runtime::Runtime,
         room_id: &str,
         body: &str,
+        mentions: &[String],
     ) -> Result<()> {
         let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
             message: format!("invalid room ID: {e}"),
         })?;
+        let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id)?;
-        let content =
-            AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent::text_plain(body));
+        let content = RoomMessageEventContent::text_plain(body).add_mentions(mentions);
+        let content = AnyMessageLikeEventContent::RoomMessage(content);
         runtime.block_on_large_stack(async {
             timeline
                 .send(content)
@@ -233,6 +235,7 @@ impl TimelineManager {
         room_id: &str,
         in_reply_to: &str,
         body: &str,
+        mentions: &[String],
     ) -> Result<()> {
         let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
             message: format!("invalid room ID: {e}"),
@@ -240,8 +243,10 @@ impl TimelineManager {
         let event_id = EventId::parse(in_reply_to).map_err(|e| ParlotteError::Room {
             message: format!("invalid event ID: {e}"),
         })?;
+        let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id)?;
-        let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+        let content =
+            RoomMessageEventContentWithoutRelation::text_plain(body).add_mentions(mentions);
         runtime.block_on_large_stack(async {
             timeline
                 .send_reply(content, event_id)
@@ -322,6 +327,20 @@ impl TimelineManager {
             drop(generation.timeline);
         }
     }
+}
+
+/// Always present in what we send, even when empty: without it, receivers fall
+/// back to notifying anyone whose name appears in the text.
+fn parse_mentions(user_ids: &[String]) -> Result<Mentions> {
+    let user_ids = user_ids
+        .iter()
+        .map(|id| {
+            UserId::parse(id).map_err(|e| ParlotteError::Room {
+                message: format!("invalid user ID: {e}"),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Mentions::with_user_ids(user_ids))
 }
 
 /// Map the timeline's current items to renderable `MessageInfo`s, oldest first.

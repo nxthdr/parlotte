@@ -99,7 +99,11 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var createRoomError: Error?
     var createRoomResult: String = "!new:example.com"
     var publicRoomsError: Error?
-    var publicRoomsResult: [PublicRoomInfo] = []
+    /// What `publicRooms` answers, by `since` token (nil is the first page).
+    var publicRoomsPages: [String?: PublicRoomsPage] = [:]
+    var publicRoomsCalls: [(search: String, since: String?)] = []
+    /// Awaited before `publicRooms` answers a search, to reorder responses.
+    var publicRoomsGate: (@Sendable (String) async -> Void)?
     var getProfileError: Error?
     var getProfileResult: UserProfile = UserProfile(displayName: nil, avatarUrl: nil)
     var setDisplayNameError: Error?
@@ -121,6 +125,8 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var enableRecoveryCalls: [String?] = []
     var enableRecoveryResult: String = "Es Tb TEST RECOVERY KEY"
     var enableRecoveryError: Error?
+    /// Runs while enabling or disabling recovery is in flight.
+    var duringRecoveryCall: (@MainActor () async -> Void)?
     var disableRecoveryCalls = 0
     var recoverError: Error?
     var beginResetIdentityCalls = 0
@@ -269,6 +275,18 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         setRoomTopicCalls.append((roomId, topic))
     }
 
+    var setRoomNotificationModeCalls: [(roomId: String, mode: RoomNotificationMode)] = []
+    var setRoomNotificationModeError: Error?
+    /// Runs while a mode change is "in flight", for tests that interleave a
+    /// sync tick, another choice or a logout with it.
+    var duringSetRoomNotificationMode: (@MainActor (RoomNotificationMode) async -> Void)?
+
+    func setRoomNotificationMode(roomId: String, mode: RoomNotificationMode) async throws {
+        setRoomNotificationModeCalls.append((roomId, mode))
+        await duringSetRoomNotificationMode?(mode)
+        try errorFor(setRoomNotificationModeError)
+    }
+
     func setUserPowerLevel(roomId: String, userId: String, level: Int64) async throws {
         try errorFor(setUserPowerLevelError)
         setUserPowerLevelCalls.append((roomId, userId, level))
@@ -346,9 +364,11 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         return searchUsersResult
     }
 
-    func publicRooms() async throws -> [PublicRoomInfo] {
+    func publicRooms(search: String, since: String?, limit: UInt32) async throws -> PublicRoomsPage {
+        publicRoomsCalls.append((search, since))
+        await publicRoomsGate?(search)
         try errorFor(publicRoomsError)
-        return publicRoomsResult
+        return publicRoomsPages[since] ?? PublicRoomsPage(rooms: [], nextBatch: nil)
     }
     func joinRoom(roomId: String) async throws {}
     func roomMembers(roomId: String) async throws -> [RoomMemberInfo] {
@@ -393,8 +413,8 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var paginateTimelineBackCalls: [(roomId: String, numEvents: UInt16)] = []
     /// Return value for `paginateTimelineBack` (true = reached start of room).
     var paginateReachedStart = true
-    var timelineSendMessageCalls: [(roomId: String, body: String)] = []
-    var timelineSendReplyCalls: [(roomId: String, inReplyTo: String, body: String)] = []
+    var timelineSendMessageCalls: [(roomId: String, body: String, mentions: [String])] = []
+    var timelineSendReplyCalls: [(roomId: String, inReplyTo: String, body: String, mentions: [String])] = []
     var timelineToggleReactionCalls: [(roomId: String, targetEventId: String, key: String)] = []
     var timelineSendMessageError: Error?
     var timelineToggleReactionError: Error?
@@ -427,13 +447,13 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         return paginateReachedStart
     }
 
-    func timelineSendMessage(roomId: String, body: String) async throws {
+    func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
         try errorFor(timelineSendMessageError)
-        timelineSendMessageCalls.append((roomId, body))
+        timelineSendMessageCalls.append((roomId, body, mentions))
     }
 
-    func timelineSendReply(roomId: String, inReplyTo: String, body: String) async throws {
-        timelineSendReplyCalls.append((roomId, inReplyTo, body))
+    func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws {
+        timelineSendReplyCalls.append((roomId, inReplyTo, body, mentions))
     }
 
     func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws {
@@ -447,12 +467,14 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     func enableRecovery(passphrase: String?) async throws -> String {
         enableRecoveryCalls.append(passphrase)
+        await duringRecoveryCall?()
         try errorFor(enableRecoveryError)
         return enableRecoveryResult
     }
 
     func disableRecovery() async throws {
         disableRecoveryCalls += 1
+        await duringRecoveryCall?()
     }
 
     func recover(recoveryKey: String) async throws {
@@ -486,6 +508,41 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     func isLastDevice() async throws -> Bool? {
         return isLastDeviceResult
+    }
+
+    // Devices
+    var devicesResult: [DeviceInfo] = []
+    var devicesError: Error?
+    var renameDeviceError: Error?
+    var signOutDevicesCalls: [(deviceIds: [String], auth: SignOutAuth?)] = []
+    /// One result per call, in order; the last one repeats.
+    var signOutDevicesResults: [Result<SignOutOutcome, Error>] = [.success(.done)]
+    /// Runs while a devices call is in flight, after it read its result.
+    var duringDevicesCall: (@MainActor () async -> Void)?
+
+    func devices() async throws -> [DeviceInfo] {
+        let result = devicesResult
+        if let hook = duringDevicesCall {
+            duringDevicesCall = nil
+            await hook()
+        }
+        try errorFor(devicesError)
+        return result
+    }
+
+    func renameDevice(deviceId: String, name: String) async throws {
+        try errorFor(renameDeviceError)
+    }
+
+    func signOutDevices(deviceIds: [String], auth: SignOutAuth?) async throws -> SignOutOutcome {
+        signOutDevicesCalls.append((deviceIds, auth))
+        let result = signOutDevicesResults.count > 1
+            ? signOutDevicesResults.removeFirst() : signOutDevicesResults[0]
+        if let hook = duringDevicesCall {
+            duringDevicesCall = nil
+            await hook()
+        }
+        return try result.get()
     }
 
     // Verification
@@ -527,4 +584,11 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     func clearVerification() async {
     }
+}
+
+/// Whether `profile` has an SDK store on disk (here, as tests can't import
+/// Foundation).
+func storeExists(profile: String) -> Bool {
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    return FileManager.default.fileExists(atPath: support.appendingPathComponent("Parlotte/\(profile)").path)
 }

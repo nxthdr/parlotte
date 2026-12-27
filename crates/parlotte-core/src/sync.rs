@@ -3,14 +3,18 @@ use matrix_sdk::event_handler::EventHandlerHandle;
 use matrix_sdk::ruma::events::typing::SyncTypingEvent;
 use matrix_sdk::Client;
 use matrix_sdk::LoopCtrl;
+use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
 
+use crate::checkpoint::SyncCheckpoint;
 use crate::error::{ParlotteError, Result};
 
 /// Callback trait for sync events.
-/// Called on each successful sync response so the UI layer can refresh.
+/// Called on each successful sync response, and again when the unread counts
+/// and latest events derived from it are ready, so the UI layer can refresh.
 pub trait SyncListener: Send + Sync + 'static {
     fn on_sync_update(&self);
 
@@ -33,6 +37,7 @@ pub trait SyncListener: Send + Sync + 'static {
 struct SyncGeneration {
     stop_flag: Arc<AtomicBool>,
     join: tokio::task::JoinHandle<()>,
+    room_info_join: tokio::task::JoinHandle<()>,
     client: Client,
     typing_handle: EventHandlerHandle,
     listener: Arc<dyn SyncListener>,
@@ -83,6 +88,7 @@ impl SyncManager {
     fn shutdown_generation(gen: SyncGeneration) {
         gen.stop_flag.store(true, Ordering::SeqCst);
         gen.join.abort();
+        gen.room_info_join.abort();
         gen.client.remove_event_handler(gen.typing_handle);
         if !gen.reported.swap(true, Ordering::SeqCst) {
             gen.listener.on_sync_stopped(None);
@@ -104,7 +110,9 @@ impl SyncManager {
             gen.stop_flag.store(true, Ordering::SeqCst);
             gen.client.remove_event_handler(gen.typing_handle);
             gen.join.abort();
+            gen.room_info_join.abort();
             let _ = gen.join.await;
+            let _ = gen.room_info_join.await;
             if !gen.reported.swap(true, Ordering::SeqCst) {
                 gen.listener.on_sync_stopped(None);
             }
@@ -152,12 +160,21 @@ impl SyncManager {
                 }
             });
 
+        let room_info_join = runtime.spawn(notify_room_info_changes(
+            client.room_info_notable_update_receiver(),
+            stop_flag.clone(),
+            listener.clone(),
+        ));
+
         let settings = SyncSettings::default().timeout(Duration::from_secs(30));
         let loop_client = client.clone();
         let loop_stop = stop_flag.clone();
+        let checkpoint = Arc::new(SyncCheckpoint::default());
 
         let loop_listener = listener.clone();
-        let join = runtime.spawn(async move {
+        let saver_client = client.clone();
+        let saver_checkpoint = checkpoint.clone();
+        let sync_loop = async move {
             tracing::debug!("persistent sync loop starting");
             let mut backoff = Duration::from_secs(1);
             let max_backoff = Duration::from_secs(30);
@@ -174,11 +191,14 @@ impl SyncManager {
 
                 let cb_listener = loop_listener.clone();
                 let cb_stop = loop_stop.clone();
+                let cb_checkpoint = checkpoint.clone();
                 let result = loop_client
-                    .sync_with_callback(settings.clone(), |_response| {
+                    .sync_with_callback(settings.clone(), |response| {
                         let listener = cb_listener.clone();
                         let stop_flag = cb_stop.clone();
+                        let checkpoint = cb_checkpoint.clone();
                         async move {
+                            checkpoint.reached(&response.next_batch);
                             // Check before notifying so no update fires after
                             // a stop has been requested.
                             if stop_flag.load(Ordering::SeqCst) {
@@ -209,11 +229,19 @@ impl SyncManager {
                 }
             }
             tracing::debug!("persistent sync loop ended");
+        };
+        // One task, so that stopping the loop stops the saving too.
+        let join = runtime.spawn(async move {
+            tokio::select! {
+                () = sync_loop => {}
+                () = saver_checkpoint.keep_saving(&saver_client) => {}
+            }
         });
 
         *current = Some(SyncGeneration {
             stop_flag,
             join,
+            room_info_join,
             client,
             typing_handle,
             listener,
@@ -231,9 +259,82 @@ impl SyncManager {
     }
 }
 
+/// The SDK works out local unread counts, mentions and latest events in the
+/// background, *after* the sync callback. A UI that only refreshed from that
+/// callback would show them one sync late: up to 30 seconds for a mention in an
+/// encrypted room, which the server can't count.
+async fn notify_room_info_changes(
+    mut updates: tokio::sync::broadcast::Receiver<RoomInfoNotableUpdate>,
+    stop_flag: Arc<AtomicBool>,
+    listener: Arc<dyn SyncListener>,
+) {
+    let relevant =
+        RoomInfoNotableUpdateReasons::READ_RECEIPT | RoomInfoNotableUpdateReasons::LATEST_EVENT;
+    loop {
+        match updates.recv().await {
+            Ok(update) if !update.reasons.intersects(relevant) => continue,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => break,
+        }
+        // One sync can touch many rooms: refresh once for all of them.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        updates = updates.resubscribe();
+        if stop_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        listener.on_sync_update();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts refreshes.
+    #[derive(Default)]
+    struct Refreshes(std::sync::atomic::AtomicUsize);
+
+    impl SyncListener for Refreshes {
+        fn on_sync_update(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn room_info_changes_refresh_once_per_burst() {
+        let room_id = matrix_sdk::ruma::room_id!("!a:example.com");
+        let (tx, rx) = tokio::sync::broadcast::channel(50);
+        let send = |reasons| {
+            let _ = tx.send(RoomInfoNotableUpdate {
+                room_id: room_id.to_owned(),
+                reasons,
+            });
+        };
+        let listener = Arc::new(Refreshes::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(notify_room_info_changes(rx, stop.clone(), listener.clone()));
+        let settle = || tokio::time::sleep(Duration::from_secs(1));
+        let count = || listener.0.load(Ordering::SeqCst);
+
+        send(RoomInfoNotableUpdateReasons::DISPLAY_NAME);
+        settle().await;
+        assert_eq!(count(), 0, "names don't come from the background work");
+
+        for _ in 0..5 {
+            send(RoomInfoNotableUpdateReasons::READ_RECEIPT);
+        }
+        settle().await;
+        assert_eq!(count(), 1);
+
+        send(RoomInfoNotableUpdateReasons::LATEST_EVENT);
+        settle().await;
+        assert_eq!(count(), 2);
+
+        stop.store(true, Ordering::SeqCst);
+        send(RoomInfoNotableUpdateReasons::READ_RECEIPT);
+        task.await.unwrap();
+        assert_eq!(count(), 2, "nothing fires after a stop");
+    }
 
     #[test]
     fn sync_manager_initial_state() {

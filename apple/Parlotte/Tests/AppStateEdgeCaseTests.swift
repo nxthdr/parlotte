@@ -135,18 +135,6 @@ struct AppStateEdgeCaseTests {
         #expect(appState.errorMessage != nil)
     }
 
-    // MARK: - fetchPublicRooms
-
-    @Test("fetchPublicRooms returns [] and sets errorMessage on failure")
-    mutating func fetchPublicRoomsError() async {
-        mock.publicRoomsError = ParlotteError.Network(message: "unreachable")
-
-        let result = await appState.fetchPublicRooms()
-
-        #expect(result.isEmpty)
-        #expect(appState.errorMessage != nil)
-    }
-
     // MARK: - deleteMessage
 
     @Test("deleteMessage surfaces a redaction error")

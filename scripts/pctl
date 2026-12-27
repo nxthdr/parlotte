@@ -5,10 +5,12 @@
 # Built for fast, scriptable (and AI-driven) end-to-end checks of the real app:
 # SwiftUI → AppState → MatrixClient → FFI → Rust core → homeserver.
 #
-#   pctl build                          swift build the debug app
+#   pctl build [swift build args]       swift build the debug app
 #   pctl launch <profile> [--fresh] [--visible] [--debug]
 #                                       start an instance (headless by default)
 #   pctl stop <profile|all>             quit instance(s)
+#   pctl clean                          stop this checkout's instances and delete
+#                                       their profiles (worktrees only)
 #   pctl ps                             list running instances
 #   pctl register <user> [password]     create a user on the local Synapse
 #   pctl login <profile> <user> [password]
@@ -36,9 +38,14 @@
 #   pctl cmd bob react room=General match=hello key=👍
 #   pctl shot bob
 #
-# Instances listen on 127.0.0.1 (alice 9901, bob 9902, carol 9903, others
-# hashed into 9910–9989). Per-instance state (token, pid, log, screenshots)
-# lives in target/pctl/.
+# Instances listen on 127.0.0.1 (alice 9901, bob 9902, carol 9903, others on a
+# free port; see pctl ps). Per-instance state (token, pid, port, log,
+# screenshots) lives in target/pctl/.
+#
+# Each git worktree has its own instances: there, profile "alice" is stored as
+# "wt-<id>-alice" and every port is a free one, so the same profile name can run
+# in several worktrees at once. PCTL_SCOPE overrides "wt-<id>" ("" = none).
+# Accounts and rooms live on the shared homeserver: use your own user names.
 
 set -euo pipefail
 
@@ -46,22 +53,40 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$ROOT/apple/Parlotte"
 BIN="$APP_DIR/.build/debug/Parlotte"
 RUN_DIR="$ROOT/target/pctl"
-HOMESERVER="${PARLOTTE_HOMESERVER:-http://localhost:8008}"
+HOMESERVER="${PARLOTTE_HOMESERVER:-http://localhost:${SYNAPSE_PORT:-8008}}"
 DEFAULT_PASSWORD="password123"
+# Where the app keeps profiles (AppState.storeDir, SecureStore's test files).
+APP_SUPPORT="$HOME/Library/Application Support/Parlotte"
+
+if [[ -z "${PCTL_SCOPE+x}" ]]; then
+    PCTL_SCOPE=""
+    if [[ "$(git -C "$ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" \
+        != "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]]; then
+        PCTL_SCOPE="wt-$(printf %s "$ROOT" | shasum | cut -c1-8)"
+    fi
+fi
 
 mkdir -p "$RUN_DIR"
 
 die() { echo "pctl: $*" >&2; exit 1; }
 need_profile() { [[ -n "${1:-}" ]] || die "missing <profile>"; }
 
-port_for() {
+# The profile name the app sees; unique per worktree because the app's storage
+# is machine-wide.
+app_profile() { echo "${PCTL_SCOPE:+$PCTL_SCOPE-}$1"; }
+
+# Port to ask for; 0 = any free one.
+wanted_port() {
+    [[ -z "$PCTL_SCOPE" ]] || { echo 0; return; }
     case "$1" in
         alice) echo 9901 ;;
         bob)   echo 9902 ;;
         carol) echo 9903 ;;
-        *)     echo $(( 9910 + $(printf %s "$1" | cksum | cut -d' ' -f1) % 80 )) ;;
+        *)     echo 0 ;;
     esac
 }
+
+port_of() { cat "$RUN_DIR/$1.port"; }
 
 is_running() {
     local pidfile="$RUN_DIR/$1.pid"
@@ -74,7 +99,7 @@ api() {
     local profile="$1" method="$2" path="$3" data="${4:-}" max_time="${5:-60}"
     is_running "$profile" || die "$profile is not running (pctl launch $profile)"
     local port token out status
-    port="$(port_for "$profile")"
+    port="$(port_of "$profile")"
     token="$(cat "$RUN_DIR/$profile.token")"
     out="$(mktemp)"
     local args=(-s -o "$out" -w '%{http_code}' --max-time "$max_time"
@@ -100,8 +125,13 @@ kv_json() {
 }
 
 cmd_build() {
-    (cd "$APP_DIR" && swift build --product Parlotte 2>&1 | grep -E "error:|warning: unre|Compiling|Build" | grep -v '^\[' || true)
-    [[ -x "$BIN" ]] || die "build failed"
+    local log="$RUN_DIR/build.log"
+    if (cd "$APP_DIR" && "$ROOT/scripts/build-lock.sh" swift build --product Parlotte "$@" > "$log"); then
+        tail -1 "$log"
+    else
+        grep -E "error:" "$log" >&2 || tail -20 "$log" >&2
+        die "build failed (full log: $log)"
+    fi
 }
 
 cmd_launch() {
@@ -119,24 +149,32 @@ cmd_launch() {
     [[ -x "$BIN" ]] || die "app not built (pctl build)"
     is_running "$profile" && die "$profile already running (pid $(cat "$RUN_DIR/$profile.pid"))"
 
-    port="$(port_for "$profile")"
+    rm -f "$RUN_DIR/$profile.port"
     token="$(openssl rand -hex 24)"
     echo "$token" > "$RUN_DIR/$profile.token"
     chmod 600 "$RUN_DIR/$profile.token"
 
-    PARLOTTE_INSECURE_TEST_SECRETS=1 PARLOTTE_DEBUG_TOKEN="$token" nohup "$BIN" --profile "$profile" --debug-ipc-port "$port" ${flags[@]+"${flags[@]}"} \
+    PARLOTTE_INSECURE_TEST_SECRETS=1 PARLOTTE_DEBUG_TOKEN="$token" nohup "$BIN" --profile "$(app_profile "$profile")" --debug-ipc-port "$(wanted_port "$profile")" ${flags[@]+"${flags[@]}"} \
         > "$RUN_DIR/$profile.log" 2>&1 &
     echo $! > "$RUN_DIR/$profile.pid"
 
+    # The app logs its port once it listens (it exits the loop below if it can't).
     for _ in $(seq 1 100); do
-        if curl -s -o /dev/null --max-time 1 -H "Authorization: Bearer $token" "http://127.0.0.1:$port/state"; then
+        port="$(sed -n 's/^Debug IPC listening on 127\.0\.0\.1:\([0-9]*\).*/\1/p' "$RUN_DIR/$profile.log")"
+        if [[ -n "$port" ]] && curl -s -o /dev/null --max-time 1 -H "Authorization: Bearer $token" "http://127.0.0.1:$port/state"; then
+            echo "$port" > "$RUN_DIR/$profile.port"
             echo "$profile running (pid $(cat "$RUN_DIR/$profile.pid"), port $port)"
             return
         fi
         is_running "$profile" || { tail -20 "$RUN_DIR/$profile.log" >&2; die "$profile exited during launch"; }
+        if grep -q '^Failed to start debug IPC server' "$RUN_DIR/$profile.log"; then
+            tail -20 "$RUN_DIR/$profile.log" >&2; cmd_stop "$profile" >/dev/null
+            die "$profile couldn't open its port $(wanted_port "$profile")"
+        fi
         sleep 0.1
     done
-    die "$profile didn't answer on port $port within 10s (pctl log $profile)"
+    cmd_stop "$profile" >/dev/null
+    die "$profile didn't answer within 10s (pctl log $profile)"
 }
 
 cmd_stop() {
@@ -154,15 +192,24 @@ cmd_stop() {
             kill -9 "$pid" 2>/dev/null || true
             echo "$p stopped"
         fi
-        rm -f "$RUN_DIR/$p.pid"
+        rm -f "$RUN_DIR/$p.pid" "$RUN_DIR/$p.port"
     done
+}
+
+cmd_clean() {
+    [[ -n "$PCTL_SCOPE" ]] || die "clean only works in a worktree (use launch --fresh to reset a profile)"
+    cmd_stop all
+    rm -rf "$APP_SUPPORT/$PCTL_SCOPE"-* "$APP_SUPPORT/test-secrets/parlotte.$PCTL_SCOPE"-*
+    # Saved sessions live in the app's preferences.
+    defaults export Parlotte - 2>/dev/null | sed -n "s/.*<key>\(parlotte\.$PCTL_SCOPE-[^<]*\)<.*/\1/p" \
+        | while read -r key; do defaults delete Parlotte "$key"; done
 }
 
 cmd_ps() {
     for f in "$RUN_DIR"/*.pid; do
         [[ -e "$f" ]] || continue
         local p; p="$(basename "$f" .pid)"
-        if is_running "$p"; then echo "$p  pid $(cat "$f")  port $(port_for "$p")"; else rm -f "$f"; fi
+        if is_running "$p"; then echo "$p  pid $(cat "$f")  port $(port_of "$p")"; else rm -f "$f"; fi
     done
 }
 
@@ -176,7 +223,9 @@ cmd_register() {
     if jq -e '.user_id' >/dev/null <<<"$resp"; then
         jq -r '.user_id' <<<"$resp"
     elif jq -e '.errcode == "M_USER_IN_USE"' >/dev/null <<<"$resp"; then
-        echo "@$user:$(sed -E 's#^https?://##; s#[:/].*##' <<<"$HOMESERVER") (already exists)"
+        # Not the URL's host: localhost serves "parlotte.test".
+        local server; server="$(curl -s --max-time 10 "$HOMESERVER/_matrix/key/v2/server" | jq -r '.server_name // empty')" || true
+        echo "@$user:${server:-?} (already exists)"
     else
         die "registration failed: $resp"
     fi
@@ -268,6 +317,7 @@ case "$sub" in
     build)    cmd_build "$@" ;;
     launch)   cmd_launch "$@" ;;
     stop)     cmd_stop "$@" ;;
+    clean)    cmd_clean ;;
     ps)       cmd_ps ;;
     register) cmd_register "$@" ;;
     login)    cmd_login "$@" ;;
@@ -277,6 +327,6 @@ case "$sub" in
     shot)     cmd_shot "$@" ;;
     ops)      cmd_ops "$@" ;;
     log)      cmd_log "$@" ;;
-    help|-h|--help) sed -n '3,40p' "$0" | sed 's/^# \{0,1\}//' ;;
+    help|-h|--help) sed -n '3,49p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown subcommand: $sub (pctl help)" ;;
 esac

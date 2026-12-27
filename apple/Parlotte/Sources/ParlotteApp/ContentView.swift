@@ -120,6 +120,9 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .overlay {
+            if appState.quickSwitcher != nil { QuickSwitcherView() }
+        }
         .ignoresSafeArea()
         .sheet(isPresented: Binding(
             get: { appState.isPromptingRecoveryEntry },

@@ -19,13 +19,15 @@ use matrix_sdk::{Client, SessionMeta, SessionTokens};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::checkpoint;
 use crate::error::{ParlotteError, Result};
 use crate::message::{
     LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData, ReactionInfo,
     SessionInfo, SsoProvider, UserProfile,
 };
+use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
 use crate::recovery::RecoveryState;
-use crate::room::{PublicRoomInfo, RoomInfo, RoomMemberInfo, UserSearchResult};
+use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
 use crate::session::{SessionChangeEvent, SessionChangeListener};
 use crate::sync::{SyncListener, SyncManager};
 use crate::timeline::{TimelineListener, TimelineManager};
@@ -39,7 +41,7 @@ use matrix_sdk::encryption::verification::VerificationRequestState as SdkRequest
 pub struct ParlotteClient {
     /// Wrapped in Option so Drop can take ownership and drop it inside the runtime.
     inner: Option<Client>,
-    runtime: tokio::runtime::Runtime,
+    pub(crate) runtime: tokio::runtime::Runtime,
     sync_manager: SyncManager,
     /// Manages the active room's matrix-sdk Timeline (the open room). Drives
     /// message display, local echoes, edits/redactions/reactions aggregation,
@@ -59,6 +61,7 @@ pub struct ParlotteClient {
     /// The current session-change listener, read by the SDK's save-session
     /// callback (which can only be installed once, before the listener exists).
     session_change_listener: SharedSessionListener,
+    notification_modes: NotificationModes,
 }
 
 type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
@@ -105,7 +108,7 @@ fn install_token_saver(client: &Client, listener: SharedSessionListener) -> Resu
 
 impl ParlotteClient {
     /// Access the inner client, panicking if already shut down.
-    fn client(&self) -> &Client {
+    pub(crate) fn client(&self) -> &Client {
         self.inner.as_ref().expect("client already shut down")
     }
 
@@ -161,6 +164,7 @@ impl ParlotteClient {
             verification_handle: std::sync::Mutex::new(None),
             session_change_task: std::sync::Mutex::new(None),
             session_change_listener,
+            notification_modes: NotificationModes::default(),
         })
     }
 
@@ -270,6 +274,7 @@ impl ParlotteClient {
             client
                 .matrix_auth()
                 .login_username(username, password)
+                .initial_device_display_name("Parlotte")
                 .send()
                 .await
                 .map_err(|e| ParlotteError::Auth {
@@ -324,6 +329,7 @@ impl ParlotteClient {
                 },
             };
 
+            checkpoint::rewind(client).await;
             client
                 .matrix_auth()
                 .restore_session(session, RoomLoadSettings::default())
@@ -472,6 +478,7 @@ impl ParlotteClient {
                 },
             };
 
+            checkpoint::rewind(client).await;
             client
                 .oauth()
                 .restore_session(session, RoomLoadSettings::default())
@@ -681,12 +688,8 @@ impl ParlotteClient {
                 let is_public = room.is_public().unwrap_or(false);
                 let is_direct = room.is_direct().await.unwrap_or(false);
 
-                let counts = room.unread_notification_counts();
-                let unread_count = if counts.notification_count > 0 {
-                    counts.notification_count
-                } else {
-                    room.num_unread_messages()
-                };
+                let notification_mode = self.notification_modes.get(&room).await;
+                let unread_count = UnreadCounts::of(&room).for_mode(notification_mode);
 
                 rooms.push(RoomInfo {
                     id: room.room_id().to_string(),
@@ -698,6 +701,7 @@ impl ParlotteClient {
                     is_invited: false,
                     unread_count,
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
+                    notification_mode: Some(notification_mode),
                 });
             }
 
@@ -727,6 +731,7 @@ impl ParlotteClient {
                     is_invited: true,
                     unread_count: 0,
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
+                    notification_mode: None,
                 });
             }
 
@@ -1205,6 +1210,28 @@ impl ParlotteClient {
         })
     }
 
+    /// Choose what a room notifies about, on all of the user's devices.
+    pub fn set_room_notification_mode(
+        &self,
+        room_id: &str,
+        mode: RoomNotificationMode,
+    ) -> Result<()> {
+        let client = self.client();
+        self.runtime.block_on_large_stack(async {
+            let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
+                message: format!("invalid room ID: {e}"),
+            })?;
+
+            let room = client
+                .get_room(room_id)
+                .ok_or_else(|| ParlotteError::Room {
+                    message: format!("room {room_id} not found"),
+                })?;
+
+            self.notification_modes.set(&room, mode).await
+        })
+    }
+
     /// Subscribe the event cache (which backs the Timeline). Idempotent.
     ///
     /// Must run once the client is authenticated — the first sync and the
@@ -1289,15 +1316,28 @@ impl ParlotteClient {
     }
 
     /// Send a plain-text message to the active room (local echo via timeline).
-    pub fn timeline_send_message(&self, room_id: &str, body: &str) -> Result<()> {
+    /// `mentions` are the user IDs to notify.
+    pub fn timeline_send_message(
+        &self,
+        room_id: &str,
+        body: &str,
+        mentions: &[String],
+    ) -> Result<()> {
         self.timeline_manager
-            .send_message(&self.runtime, room_id, body)
+            .send_message(&self.runtime, room_id, body, mentions)
     }
 
-    /// Send a reply to `in_reply_to` in the active room (local echo).
-    pub fn timeline_send_reply(&self, room_id: &str, in_reply_to: &str, body: &str) -> Result<()> {
+    /// Send a reply to `in_reply_to` in the active room (local echo). Notifies
+    /// the author of that message as well as `mentions`.
+    pub fn timeline_send_reply(
+        &self,
+        room_id: &str,
+        in_reply_to: &str,
+        body: &str,
+        mentions: &[String],
+    ) -> Result<()> {
         self.timeline_manager
-            .send_reply(&self.runtime, room_id, in_reply_to, body)
+            .send_reply(&self.runtime, room_id, in_reply_to, body, mentions)
     }
 
     /// Toggle a reaction on a message in the active room (local echo).
@@ -1409,13 +1449,26 @@ impl ParlotteClient {
         })
     }
 
-    /// List public rooms from the server directory.
-    pub fn public_rooms(&self) -> Result<Vec<PublicRoomInfo>> {
-        use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
+    /// Look through the server's public room directory, a page at a time:
+    /// up to `limit` rooms whose name, topic or address contains `search`
+    /// (all of them when it's blank), continuing from `since`, the previous
+    /// page's `next_batch`.
+    pub fn public_rooms(
+        &self,
+        search: &str,
+        since: Option<&str>,
+        limit: u32,
+    ) -> Result<PublicRoomsPage> {
+        use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered::v3::Request;
+
+        let search = search.trim();
+        let mut request = Request::new();
+        request.limit = Some(limit.into());
+        request.since = since.map(ToOwned::to_owned);
+        request.filter.generic_search_term = (!search.is_empty()).then(|| search.to_owned());
 
         let client = self.client();
         self.runtime.block_on_large_stack(async {
-            let request = get_public_rooms_filtered::v3::Request::new();
             let response =
                 client
                     .public_rooms_filtered(request)
@@ -1424,7 +1477,7 @@ impl ParlotteClient {
                         message: format!("failed to fetch public rooms: {e}"),
                     })?;
 
-            Ok(response
+            let rooms = response
                 .chunk
                 .into_iter()
                 .map(|r| PublicRoomInfo {
@@ -1434,7 +1487,11 @@ impl ParlotteClient {
                     member_count: r.num_joined_members.into(),
                     alias: r.canonical_alias.map(|a| a.to_string()),
                 })
-                .collect())
+                .collect();
+            Ok(PublicRoomsPage {
+                rooms,
+                next_batch: response.next_batch,
+            })
         })
     }
 
@@ -1855,7 +1912,8 @@ impl ParlotteClient {
                         _ => 100,
                     },
                     role: match m.suggested_role_for_power_level() {
-                        matrix_sdk::room::RoomMemberRole::Administrator => "admin".to_owned(),
+                        matrix_sdk::room::RoomMemberRole::Creator
+                        | matrix_sdk::room::RoomMemberRole::Administrator => "admin".to_owned(),
                         matrix_sdk::room::RoomMemberRole::Moderator => "moderator".to_owned(),
                         _ => "member".to_owned(),
                     },
@@ -2650,7 +2708,9 @@ impl Drop for ParlotteClient {
         // exists, so every clone must be released inside the runtime here —
         // before the `runtime` field is torn down. Clones live in: the primary
         // `inner` handle, the sync generation + its spawned loop, the
-        // session-change task, and any active verification objects.
+        // session-change task, the notification settings, and any active
+        // verification objects.
+        let notification_modes = std::mem::take(&mut self.notification_modes);
         let inner = self.inner.take();
         let session_task = self.session_change_task.get_mut().unwrap().take();
         let sync_manager = &self.sync_manager;
@@ -2675,6 +2735,7 @@ impl Drop for ParlotteClient {
                 active.request = None;
                 active.sas = None;
             }
+            drop(notification_modes);
             // With every other clone released, this drops the last reference,
             // so the SQLite pool is torn down here, inside the runtime.
             drop(inner);
@@ -2808,6 +2869,10 @@ mod tests {
             ("leave_room", op(|c, r| c.leave_room(r))),
             ("set_room_name", op(|c, r| c.set_room_name(r, "N"))),
             ("set_room_topic", op(|c, r| c.set_room_topic(r, "T"))),
+            (
+                "set_room_notification_mode",
+                op(|c, r| c.set_room_notification_mode(r, RoomNotificationMode::Muted)),
+            ),
             ("room_members", op(|c, r| c.room_members(r))),
             (
                 "send_read_receipt",
@@ -2870,6 +2935,14 @@ mod tests {
             ("ban_user", op(|c, u| c.ban_user(ROOM, u, None))),
             ("unban_user", op(|c, u| c.unban_user(ROOM, u, None))),
             ("create_dm", op(|c, u| c.create_dm(u))),
+            (
+                "timeline_send_message",
+                op(|c, u| c.timeline_send_message(ROOM, "hi", &[u.into()])),
+            ),
+            (
+                "timeline_send_reply",
+                op(|c, u| c.timeline_send_reply(ROOM, "$e:example.com", "hi", &[u.into()])),
+            ),
         ];
         check_all(room_scoped, "not-a-user", is_room, "invalid user ID");
 

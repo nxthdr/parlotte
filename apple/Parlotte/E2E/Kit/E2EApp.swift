@@ -76,6 +76,9 @@ public final class E2EApp: @unchecked Sendable {
         try await launch(fresh: fresh)
     }
 
+    /// Quit without logging out; `restart()` brings it back.
+    public func quit() { terminate() }
+
     func terminate() {
         guard let p = process else { return }
         if p.isRunning {
@@ -91,6 +94,12 @@ public final class E2EApp: @unchecked Sendable {
     /// Log out (frees the device server-side, clears the local store) and quit.
     func shutdown() async {
         if process?.isRunning == true {
+            // An empty room leaves the public directory, where they would
+            // otherwise pile up.
+            let rooms = (try? await state("rooms")) as? [[String: Any]] ?? []
+            for room in rooms where room["isPublic"] as? Bool == true {
+                if let id = room["id"] as? String { _ = try? await cmd("leave_room", ["room": id], timeout: 10) }
+            }
             _ = try? await cmd("logout", timeout: 10)
         }
         terminate()

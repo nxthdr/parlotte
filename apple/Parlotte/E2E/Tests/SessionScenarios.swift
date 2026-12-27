@@ -114,7 +114,7 @@ struct RoomScenarios {
             let created = try await alice.cmd("create_room", ["name": "Plaza \(alice.user.localpart)", "public": true])
             let room = try #require(created["roomId"] as? String)
 
-            let listed = try await bob.cmd("public_rooms")
+            let listed = try await bob.cmd("public_rooms", ["search": alice.user.localpart])
             let ids = (listed["rooms"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
             try #require(ids.contains(room))
 

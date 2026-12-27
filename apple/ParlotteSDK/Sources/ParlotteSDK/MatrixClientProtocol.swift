@@ -13,7 +13,7 @@ public protocol MatrixClientProtocol: Sendable {
     func createRoom(name: String, isPublic: Bool) async throws -> String
     func createDm(userId: String) async throws -> String
     func searchUsers(term: String, limit: UInt64) async throws -> [UserSearchResult]
-    func publicRooms() async throws -> [PublicRoomInfo]
+    func publicRooms(search: String, since: String?, limit: UInt32) async throws -> PublicRoomsPage
     func joinRoom(roomId: String) async throws
     func leaveRoom(roomId: String) async throws
     func roomMembers(roomId: String) async throws -> [RoomMemberInfo]
@@ -47,6 +47,7 @@ public protocol MatrixClientProtocol: Sendable {
     func removeAvatar() async throws
     func setRoomName(roomId: String, name: String) async throws
     func setRoomTopic(roomId: String, topic: String) async throws
+    func setRoomNotificationMode(roomId: String, mode: RoomNotificationMode) async throws
     func setUserPowerLevel(roomId: String, userId: String, level: Int64) async throws
     func kickUser(roomId: String, userId: String, reason: String?) async throws
     func banUser(roomId: String, userId: String, reason: String?) async throws
@@ -62,8 +63,8 @@ public protocol MatrixClientProtocol: Sendable {
     func isTimelineActive(roomId: String) -> Bool
     @discardableResult
     func paginateTimelineBack(roomId: String, numEvents: UInt16) async throws -> Bool
-    func timelineSendMessage(roomId: String, body: String) async throws
-    func timelineSendReply(roomId: String, inReplyTo: String, body: String) async throws
+    func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws
+    func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws
     func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws
     func recoveryState() async -> RecoveryState
     func enableRecovery(passphrase: String?) async throws -> String
@@ -75,6 +76,9 @@ public protocol MatrixClientProtocol: Sendable {
     func finishResetIdentity() async throws -> String
     func cancelResetIdentity() async
     func isLastDevice() async throws -> Bool?
+    func devices() async throws -> [DeviceInfo]
+    func renameDevice(deviceId: String, name: String) async throws
+    func signOutDevices(deviceIds: [String], auth: SignOutAuth?) async throws -> SignOutOutcome
     func setVerificationListener(_ listener: ParlotteVerificationListener)
     func requestSelfVerification() async throws -> VerificationRequestInfo
     func acceptVerification() async throws
