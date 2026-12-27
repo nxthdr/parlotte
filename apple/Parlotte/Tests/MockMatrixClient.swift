@@ -466,6 +466,19 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var paginateReachedEnd = true
     func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool { paginateReachedEnd }
 
+    var pinnedListener: ParlotteTimelineListener?
+    var startPinnedTimelineCalls: [String] = []
+    var startPinnedTimelineError: Error?
+    func startPinnedTimeline(roomId: String, listener: ParlotteTimelineListener) async throws {
+        startPinnedTimelineCalls.append(roomId)
+        try errorFor(startPinnedTimelineError)
+        pinnedListener = listener
+    }
+
+    func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws {}
+    var canPinResult = false
+    func canPinMessages(roomId: String) async throws -> Bool { canPinResult }
+
     var eventAtTimeCalls: [UInt64] = []
     var eventAtTimeResult: EventAtTime?
     func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime? {

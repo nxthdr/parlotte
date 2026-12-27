@@ -167,6 +167,7 @@ public final class AppState {
             scrollTarget = nil
             highlightedEventId = nil
             jumpDate = nil
+            pins = PinnedMessages()
             composer = Composer()
             lastReceiptEventId = nil
             // A freshly-opened room may have older history to page in; the
@@ -184,6 +185,7 @@ public final class AppState {
                 roomRefreshTask = Task {
                     await refreshMemberProfiles()
                 }
+                refreshPins()
             }
         }
     }
@@ -236,6 +238,13 @@ public final class AppState {
     /// timeline snapshots doesn't fire a receipt on every redraw.
     private var lastReceiptEventId: String?
     private var lastTimelineId = 0
+
+    /// The open room's pinned messages; see AppState+Pins.swift.
+    public internal(set) var pins = PinnedMessages()
+    public var isShowingPins: Bool {
+        get { pins.isListOpen }
+        set { pins.isListOpen = newValue }
+    }
 
     /// Member profiles for the selected room: userId -> (displayName, avatarUrl).
     /// Populated automatically when a room is selected.
@@ -693,6 +702,7 @@ public final class AppState {
             rooms = updated
             previousUnreadCounts = serverUnreadCounts
             previousNotificationModes = serverNotificationModes
+            refreshPins()
 
             await dispatchNotifications(for: candidates)
 

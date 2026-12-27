@@ -27,23 +27,44 @@ struct ScrollHold: NSViewRepresentable {
         private var pending = MessageRowLayout()
         /// The layout the current scroll offset belongs to.
         private var settled = MessageRowLayout()
-        private var observer: (any NSObjectProtocol)?
+        private var observers: [any NSObjectProtocol] = []
+        private var viewportHeight: CGFloat = 0
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            observer.map(NotificationCenter.default.removeObserver)
-            observer = nil
-            guard window != nil, let document = enclosingScrollView?.documentView else { return }
-            document.postsFrameChangedNotifications = true
-            observer = NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification, object: document, queue: nil
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard window != nil, let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            viewportHeight = scroll.contentView.bounds.height
+            observe(document) { $0.settle() }
+            observe(scroll.contentView) { $0.viewportResized() }
+            settle()
+        }
+
+        private func observe(_ view: NSView, _ changed: @escaping @MainActor (HoldView) -> Void) {
+            view.postsFrameChangedNotifications = true
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: view, queue: nil
             ) { [weak self] _ in
                 // Posted synchronously by AppKit, on the main thread.
-                MainActor.assumeIsolated { self?.settle() }
-            }
-            settle()
+                MainActor.assumeIsolated { if let self { changed(self) } }
+            })
+        }
+
+        /// The list got less room: the composer grew, a banner appeared, or
+        /// the window shrank. AppKit keeps the top in place, which would hide
+        /// the latest message from someone who was looking at it.
+        private func viewportResized() {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            let old = viewportHeight
+            viewportHeight = clip.bounds.height
+            guard followsBottom, viewportHeight < old,
+                  clip.bounds.minY + old >= document.frame.height - 1 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, document.frame.height - viewportHeight)))
+            scroll.reflectScrolledClipView(clip)
         }
 
         func update(_ layout: MessageRowLayout) {

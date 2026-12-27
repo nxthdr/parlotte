@@ -26,6 +26,8 @@ pub struct RoomInfo {
     pub last_activity_ts: Option<u64>,
     /// What this room notifies about. `None` for invites.
     pub notification_mode: Option<RoomNotificationMode>,
+    /// The room's pinned messages.
+    pub pinned_event_ids: Vec<String>,
 }
 
 /// Sort the room list for display: pending invites first (above everything
@@ -108,6 +110,7 @@ mod tests {
             unread_count: 0,
             last_activity_ts: Some(1_000),
             notification_mode: None,
+            pinned_event_ids: vec![],
         };
         assert_eq!(room.id, "!abc:example.com");
         assert_eq!(room.display_name, "Test Room");
@@ -131,6 +134,7 @@ mod tests {
             unread_count: 0,
             last_activity_ts: None,
             notification_mode: None,
+            pinned_event_ids: vec![],
         };
         assert!(!room.is_encrypted);
         assert!(room.is_public);
@@ -151,6 +155,7 @@ mod tests {
             unread_count: 0,
             last_activity_ts: None,
             notification_mode: None,
+            pinned_event_ids: vec![],
         };
         let cloned = room.clone();
         assert_eq!(room.id, cloned.id);
@@ -173,6 +178,7 @@ mod tests {
             unread_count: 0,
             last_activity_ts,
             notification_mode: None,
+            pinned_event_ids: vec![],
         }
     }
 

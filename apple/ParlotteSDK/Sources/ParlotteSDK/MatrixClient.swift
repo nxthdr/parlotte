@@ -429,6 +429,27 @@ public actor MatrixClient {
         }.value
     }
 
+    public func startPinnedTimeline(roomId: String, listener: ParlotteTimelineListener) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.startPinnedTimeline(roomId: roomId, listener: listener)
+        }.value
+    }
+
+    public func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.setMessagePinned(roomId: roomId, eventId: eventId, pinned: pinned)
+        }.value
+    }
+
+    public func canPinMessages(roomId: String) async throws -> Bool {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.canPinMessages(roomId: roomId)
+        }.value
+    }
+
     public func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime? {
         let ffi = self.ffi
         return try await runBlocking {

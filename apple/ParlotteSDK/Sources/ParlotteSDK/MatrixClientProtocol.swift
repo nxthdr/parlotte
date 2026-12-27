@@ -65,6 +65,9 @@ public protocol MatrixClientProtocol: Sendable {
     func paginateTimelineBack(roomId: String, numEvents: UInt16) async throws -> Bool
     func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws
     func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool
+    func startPinnedTimeline(roomId: String, listener: ParlotteTimelineListener) async throws
+    func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws
+    func canPinMessages(roomId: String) async throws -> Bool
     func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime?
     func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws
     func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws

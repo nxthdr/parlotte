@@ -123,6 +123,8 @@ struct RoomDetailView: View {
             Divider()
                 .opacity(0.5)
 
+            PinnedBanner()
+
             // Message list. It takes whatever space is left, as an overlay so
             // that its content never takes part in sizing this stack: a stack
             // asks each child for its size, and a ScrollView answers by
@@ -285,6 +287,10 @@ struct RoomDetailView: View {
             set: { if !$0 { appState.jumpDate = nil } }
         )) {
             JumpToDateView(date: appState.jumpDate ?? Date())
+                .environment(appState)
+        }
+        .sheet(isPresented: Bindable(appState).isShowingPins) {
+            PinnedMessagesView()
                 .environment(appState)
         }
         .alert("Leave Room", isPresented: $showLeaveConfirm) {
@@ -783,6 +789,18 @@ struct MessageBubble: View {
                     showReactionPicker = false
                     onReact(key)
                 }
+            }
+
+            if appState.pins.canPin, !message.eventId.isEmpty {
+                let isPinned = appState.pins.contains(message.eventId)
+                Button {
+                    Task { await appState.setPinned(!isPinned, eventId: message.eventId) }
+                } label: {
+                    Image(systemName: isPinned ? "pin.slash" : "pin")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help(isPinned ? "Unpin" : "Pin")
             }
 
             if isOwnMessage {

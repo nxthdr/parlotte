@@ -80,6 +80,12 @@ struct MessagingScenarios {
                 try await settlesAtBottom(alice)
             }
 
+            // It stays there when the list gets less room.
+            try await alice.cmd("composer", ["text": "one\ntwo\nthree\nfour"])
+            try await settlesAtBottom(alice)
+            try await alice.cmd("composer", ["text": ""])
+            try await settlesAtBottom(alice)
+
             // At the bottom, the list follows incoming messages.
             try await bob.cmd("send_message", ["body": "follow \(long)"])
             try await alice.wait("messages.-1.body", "contains", "follow")
@@ -239,6 +245,44 @@ struct MessagingScenarios {
             try await alice.wait("messages.-1.body", "eq", "found it")
             try await bob.wait("messages.-1.body", "eq", "found it")
             try await settlesAtBottom(bob)
+        }
+    }
+
+    @Test("Pinned messages are shared, follow edits, lead to the message, and go when unpinned or deleted")
+    func pins() async throws {
+        try await E2EWorld.run("pins") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Notices", owner: alice, member: bob)
+            try await alice.cmd("send_message", ["room": room, "body": "wifi: tulip"])
+            try await alice.cmd("send_message", ["room": room, "body": "lunch at 1"])
+            try await alice.wait("pins.canPin", "eq", true)
+            try await alice.cmd("pin", ["match": "wifi"])
+            try await alice.cmd("pin", ["match": "lunch"])
+            try await bob.wait("pins.messages.*.body", "eq", ["wifi: tulip", "lunch at 1"])
+            // An ordinary member can't pin.
+            try #require(try await bob.bool("pins.canPin") == false)
+
+            try await alice.cmd("edit", ["match": "wifi", "body": "wifi: orchid"])
+            try await bob.wait("pins.messages.*.body", "contains", "wifi: orchid")
+
+            // Bob gets there from a list that no longer has the message.
+            let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
+            for i in 1...60 { try await alice.cmd("send_message", ["room": room, "body": "\(i) \(long)"]) }
+            try await bob.wait("messages.-1.body", "contains", "60 ", timeout: 30)
+            try await bob.restart()
+            try await bob.wait("rooms.*.id", "contains", room)
+            try await bob.open(room)
+            try await bob.wait("pins.messages.#", "eq", 2)
+            _ = try await bob.cmd("open_pin")
+            let wifi = try #require(try await bob.cmd("open_pin")["eventId"] as? String)
+            try await bob.wait("messages.*.eventId", "contains", wifi)
+            try await staysOnScreen(wifi, in: bob)
+
+            try await alice.cmd("jump_to", ["event": wifi])
+            try await alice.cmd("pin", ["event": wifi, "pinned": false])
+            try await bob.wait("pins.messages.*.body", "eq", ["lunch at 1"])
+            try await alice.cmd("delete", ["match": "lunch"])
+            try await bob.wait("pins.messages.#", "eq", 0)
         }
     }
 

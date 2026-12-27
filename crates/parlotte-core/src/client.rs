@@ -13,12 +13,13 @@ use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UInt};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
-use matrix_sdk::{Client, SessionMeta, SessionTokens};
+use matrix_sdk::{Client, Room, SessionMeta, SessionTokens};
+use matrix_sdk_ui::timeline::TimelineFocus;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -50,6 +51,8 @@ pub struct ParlotteClient {
     /// message display, local echoes, edits/redactions/reactions aggregation,
     /// and back-pagination via snapshots emitted to a `TimelineListener`.
     timeline_manager: TimelineManager,
+    /// The open room's pinned messages.
+    pinned_timeline: TimelineManager,
     active_verification: SharedActive,
     /// In-progress cross-signing identity reset. Populated by
     /// `begin_reset_identity` when the server requires OAuth/UIAA approval,
@@ -162,6 +165,7 @@ impl ParlotteClient {
             runtime,
             sync_manager: SyncManager::new(),
             timeline_manager: TimelineManager::new(),
+            pinned_timeline: TimelineManager::new(),
             active_verification: Arc::new(tokio::sync::Mutex::new(ActiveVerification::default())),
             active_reset: Arc::new(tokio::sync::Mutex::new(None)),
             verification_handle: std::sync::Mutex::new(None),
@@ -705,6 +709,12 @@ impl ParlotteClient {
                     unread_count,
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
                     notification_mode: Some(notification_mode),
+                    pinned_event_ids: room
+                        .pinned_event_ids()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                 });
             }
 
@@ -735,6 +745,7 @@ impl ParlotteClient {
                     unread_count: 0,
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
                     notification_mode: None,
+                    pinned_event_ids: Vec::new(),
                 });
             }
 
@@ -1304,6 +1315,7 @@ impl ParlotteClient {
     /// Stop the active timeline subscription, if any. Idempotent.
     pub fn stop_timeline(&self) {
         self.timeline_manager.stop(&self.runtime);
+        self.pinned_timeline.stop(&self.runtime);
     }
 
     /// Whether a timeline is currently active for `room_id`.
@@ -1338,23 +1350,73 @@ impl ParlotteClient {
             .paginate_forward(&self.runtime, room_id, num_events)
     }
 
-    /// The first event at or after a time, or the last one before it. `None`
-    /// if the server knows of neither.
-    pub fn event_at_time(&self, room_id: &str, timestamp_ms: u64) -> Result<Option<EventAtTime>> {
+    /// Follow the open room's pinned messages, oldest first. The SDK doesn't
+    /// always notice an unpinned one: check against
+    /// `RoomInfo::pinned_event_ids`. Ends with `stop_timeline`.
+    pub fn start_pinned_timeline(
+        &self,
+        room_id: &str,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<()> {
+        self.ensure_event_cache()?;
+        self.pinned_timeline.start_focused(
+            self.client(),
+            &self.runtime,
+            room_id,
+            TimelineFocus::PinnedEvents,
+            listener,
+        )
+    }
+
+    /// Pin a message for everyone in the room, or unpin it.
+    pub fn set_message_pinned(&self, room_id: &str, event_id: &str, pinned: bool) -> Result<()> {
+        let room = self.room(room_id)?;
+        let event_id = EventId::parse(event_id).map_err(|e| ParlotteError::Room {
+            message: format!("invalid event ID: {e}"),
+        })?;
+        self.runtime.block_on_large_stack(async {
+            let result = if pinned {
+                room.pin_event(&event_id).await
+            } else {
+                room.unpin_event(&event_id).await
+            };
+            result.map_err(|e| ParlotteError::Room {
+                message: format!("failed to change the pinned messages: {e}"),
+            })?;
+            Ok(())
+        })
+    }
+
+    /// Whether the user may pin messages in this room.
+    pub fn can_pin_messages(&self, room_id: &str) -> Result<bool> {
+        let room = self.room(room_id)?;
+        self.runtime.block_on_large_stack(async {
+            let levels = room.power_levels_or_default().await;
+            Ok(levels.user_can_send_state(room.own_user_id(), StateEventType::RoomPinnedEvents))
+        })
+    }
+
+    fn room(&self, room_id: &str) -> Result<Room> {
         let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
             message: format!("invalid room ID: {e}"),
         })?;
+        self.client()
+            .get_room(&room_id)
+            .ok_or_else(|| ParlotteError::Room {
+                message: format!("room {room_id} not found"),
+            })
+    }
+
+    /// The first event at or after a time, or the last one before it. `None`
+    /// if the server knows of neither.
+    pub fn event_at_time(&self, room_id: &str, timestamp_ms: u64) -> Result<Option<EventAtTime>> {
+        let room_id = self.room(room_id)?.room_id().to_owned();
         let ts = UInt::try_from(timestamp_ms)
             .map(MilliSecondsSinceUnixEpoch)
             .map_err(|e| ParlotteError::Room {
                 message: format!("invalid time: {e}"),
             })?;
         self.runtime.block_on_large_stack(async {
-            if self.client().get_room(&room_id).is_none() {
-                return Err(ParlotteError::Room {
-                    message: format!("room {room_id} not found"),
-                });
-            }
             for direction in [Direction::Forward, Direction::Backward] {
                 let request =
                     get_event_by_timestamp::v1::Request::new(room_id.clone(), ts, direction);
@@ -2777,6 +2839,7 @@ impl Drop for ParlotteClient {
         let session_task = self.session_change_task.get_mut().unwrap().take();
         let sync_manager = &self.sync_manager;
         let timeline_manager = &self.timeline_manager;
+        let pinned_timeline = &self.pinned_timeline;
         let active_verification = self.active_verification.clone();
 
         self.runtime.block_on_large_stack(async move {
@@ -2785,6 +2848,7 @@ impl Drop for ParlotteClient {
             // Tear down the active room timeline likewise; the Timeline holds a
             // Client clone (via its Room) that must be released in the runtime.
             timeline_manager.drain().await;
+            pinned_timeline.drain().await;
             // Stop and reap the session-change subscription task likewise.
             if let Some(task) = session_task {
                 task.abort();
@@ -2942,6 +3006,15 @@ mod tests {
             ),
             ("room_members", op(|c, r| c.room_members(r))),
             ("event_at_time", op(|c, r| c.event_at_time(r, 0))),
+            (
+                "start_pinned_timeline",
+                op(|c, r| c.start_pinned_timeline(r, Arc::new(IgnoreTimeline))),
+            ),
+            (
+                "set_message_pinned",
+                op(|c, r| c.set_message_pinned(r, EVENT, true)),
+            ),
+            ("can_pin_messages", op(|c, r| c.can_pin_messages(r))),
             (
                 "start_timeline_at",
                 op(|c, r| c.start_timeline_at(r, EVENT, Arc::new(IgnoreTimeline))),

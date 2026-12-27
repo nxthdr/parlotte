@@ -97,6 +97,8 @@ pub struct RoomInfo {
     /// What this room notifies about. `None` for invites.
     #[uniffi(default = None)]
     pub notification_mode: Option<RoomNotificationMode>,
+    #[uniffi(default = [])]
+    pub pinned_event_ids: Vec<String>,
 }
 
 impl From<CoreRoomInfo> for RoomInfo {
@@ -112,6 +114,7 @@ impl From<CoreRoomInfo> for RoomInfo {
             unread_count: r.unread_count,
             last_activity_ts: r.last_activity_ts,
             notification_mode: r.notification_mode.map(Into::into),
+            pinned_event_ids: r.pinned_event_ids,
         }
     }
 }
@@ -984,6 +987,28 @@ impl ParlotteClientFFI {
         num_events: u16,
     ) -> Result<bool, ParlotteError> {
         Ok(self.inner.paginate_timeline_forward(&room_id, num_events)?)
+    }
+
+    pub fn start_pinned_timeline(
+        &self,
+        room_id: String,
+        listener: Box<dyn ParlotteTimelineListener>,
+    ) -> Result<(), ParlotteError> {
+        let bridge = Arc::new(TimelineListenerBridge { inner: listener });
+        Ok(self.inner.start_pinned_timeline(&room_id, bridge)?)
+    }
+
+    pub fn set_message_pinned(
+        &self,
+        room_id: String,
+        event_id: String,
+        pinned: bool,
+    ) -> Result<(), ParlotteError> {
+        Ok(self.inner.set_message_pinned(&room_id, &event_id, pinned)?)
+    }
+
+    pub fn can_pin_messages(&self, room_id: String) -> Result<bool, ParlotteError> {
+        Ok(self.inner.can_pin_messages(&room_id)?)
     }
 
     pub fn event_at_time(

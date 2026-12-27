@@ -46,6 +46,11 @@ enum DebugJSON {
             "isShowingHistory": s.isShowingHistory,
             "hasNewerMessages": s.hasNewerMessages,
             "highlightedEventId": opt(s.highlightedEventId),
+            "pins": [
+                "messages": s.pinnedMessages.map { message($0) },
+                "shown": opt(s.shownPin?.eventId),
+                "canPin": s.pins.canPin,
+            ] as [String: Any],
             "typingUsers": s.typingUsers,
             "currentRoomTypingUsers": s.currentRoomTypingUsers,
             "ignoredUsers": hidden.sorted(),

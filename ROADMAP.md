@@ -32,7 +32,7 @@ in the code, CLAUDE.md and git history.
 - [x] Images and files (send, display, download)
 - [ ] Voice messages
 - [ ] Threads
-- [ ] Pinned messages
+- [x] Pinned messages
 - [ ] Message search
 - [ ] URL previews (opt-in)
 - [ ] Reaction and read-receipt viewers

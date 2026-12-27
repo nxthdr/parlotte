@@ -250,6 +250,21 @@ enum DebugCommands {
             s.jumpDate = a.bool("close") ? nil : Date()
             return [:]
         },
+        "pin": Command(args: "event|match|index [pinned=true] [room]", help: "Pin a message, or unpin it with pinned=false") { a, s in
+            try await selectIfGiven(a, s)
+            let target = try await resolveMessage(a, s)
+            await s.setPinned(a.bool("pinned", default: true), eventId: target.eventId)
+            return ["eventId": target.eventId]
+        },
+        "open_pin": Command(args: "[list=true|false]", help: "Go to the message in the pinned banner, or open/close the list") { a, s in
+            if a.optString("list") != nil || a.raw["list"] != nil {
+                s.isShowingPins = a.bool("list")
+                return [:]
+            }
+            guard let pin = s.shownPin else { throw DebugError.badRequest("nothing is pinned") }
+            await s.openShownPin()
+            return ["eventId": pin.eventId]
+        },
         "on_screen": Command(args: "", help: "Event IDs of the messages in view, top to bottom") { _, s in
             guard let ids = DebugScreenshot.messageRows()?.itemIdsOnScreen else {
                 throw DebugError.failed("no message list on screen")

@@ -141,25 +141,38 @@ impl TimelineManager {
         event_id: &str,
         listener: Arc<dyn TimelineListener>,
     ) -> Result<()> {
+        let focus = TimelineFocus::Event {
+            target: parse_event_id(event_id)?,
+            num_context_events: FOCUS_CONTEXT_EVENTS,
+            thread_mode: TimelineEventFocusThreadMode::Automatic {
+                hide_threaded_events: false,
+            },
+        };
+        self.start_focused(client, runtime, room_id, focus, listener)
+    }
+
+    /// Open the timeline of a part of a room. The current one stays until it's
+    /// loaded, and if that fails.
+    pub fn start_focused(
+        &self,
+        client: &Client,
+        runtime: &tokio::runtime::Runtime,
+        room_id: &str,
+        focus: TimelineFocus,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
-        let target = parse_event_id(event_id)?;
-        // Also overtakes an earlier jump that is still loading.
+        // Also overtakes an earlier request that is still loading.
         let changes = self.changes.fetch_add(1, Ordering::SeqCst) + 1;
 
         runtime.block_on_large_stack(async {
             let timeline = room(client, &room_id)?
                 .timeline_builder()
-                .with_focus(TimelineFocus::Event {
-                    target,
-                    num_context_events: FOCUS_CONTEXT_EVENTS,
-                    thread_mode: TimelineEventFocusThreadMode::Automatic {
-                        hide_threaded_events: false,
-                    },
-                })
+                .with_focus(focus)
                 .build()
                 .await
                 .map_err(|e| ParlotteError::Room {
-                    message: format!("failed to load the message: {e}"),
+                    message: format!("failed to load messages: {e}"),
                 })?;
 
             let previous = {
