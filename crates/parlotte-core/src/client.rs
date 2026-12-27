@@ -56,6 +56,51 @@ pub struct ParlotteClient {
     /// Task running the current session-change subscription loop, aborted when
     /// the listener is replaced so old listeners stop receiving events.
     session_change_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The current session-change listener, read by the SDK's save-session
+    /// callback (which can only be installed once, before the listener exists).
+    session_change_listener: SharedSessionListener,
+}
+
+type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
+
+fn oidc_session_data(client: &Client) -> Option<OidcSessionData> {
+    let session = client.oauth().full_session()?;
+    Some(OidcSessionData {
+        user_id: session.user.meta.user_id.to_string(),
+        device_id: session.user.meta.device_id.to_string(),
+        access_token: session.user.tokens.access_token,
+        refresh_token: session.user.tokens.refresh_token,
+        client_id: session.client_id.as_str().to_owned(),
+    })
+}
+
+/// Hand refreshed tokens to `listener` synchronously, inside the refresh: the
+/// server has already revoked the old refresh token, so until the app saves
+/// the new one, quitting would lose the session.
+fn install_token_saver(client: &Client, listener: SharedSessionListener) -> Result<()> {
+    client
+        .set_session_callbacks(
+            // Only for refreshes coordinated across processes, which we don't do.
+            Box::new(|client| {
+                client
+                    .session_tokens()
+                    .ok_or_else(|| "no session to reload".into())
+            }),
+            Box::new(move |client| {
+                let listener = listener.lock().unwrap().clone();
+                match (listener, oidc_session_data(&client)) {
+                    (Some(listener), Some(session)) => {
+                        listener.on_session_change(SessionChangeEvent::TokensRefreshed { session })
+                    }
+                    (None, _) => tracing::error!("tokens refreshed with no listener to save them"),
+                    (_, None) => tracing::warn!("tokens refreshed on a non-OIDC session"),
+                }
+                Ok(())
+            }),
+        )
+        .map_err(|e| ParlotteError::Unknown {
+            message: format!("failed to install session callbacks: {e}"),
+        })
 }
 
 impl ParlotteClient {
@@ -103,6 +148,9 @@ impl ParlotteClient {
             Ok::<_, ParlotteError>(client)
         })?;
 
+        let session_change_listener = SharedSessionListener::default();
+        install_token_saver(&client, session_change_listener.clone())?;
+
         Ok(Self {
             inner: Some(client),
             runtime,
@@ -112,6 +160,7 @@ impl ParlotteClient {
             active_reset: Arc::new(tokio::sync::Mutex::new(None)),
             verification_handle: std::sync::Mutex::new(None),
             session_change_task: std::sync::Mutex::new(None),
+            session_change_listener,
         })
     }
 
@@ -362,54 +411,34 @@ impl ParlotteClient {
     /// Get the current OIDC session for persistence. Returns None if not
     /// logged in via OIDC.
     pub fn oidc_session(&self) -> Option<OidcSessionData> {
-        let session = self.client().oauth().full_session()?;
-        Some(OidcSessionData {
-            user_id: session.user.meta.user_id.to_string(),
-            device_id: session.user.meta.device_id.to_string(),
-            access_token: session.user.tokens.access_token,
-            refresh_token: session.user.tokens.refresh_token,
-            client_id: session.client_id.as_str().to_owned(),
-        })
+        oidc_session_data(self.client())
     }
 
-    /// Register a listener that is invoked whenever matrix-sdk refreshes the
-    /// OIDC access/refresh tokens or observes an `M_UNKNOWN_TOKEN` logout.
-    /// Should be called after every login/restore so rotated refresh tokens
-    /// get persisted — MAS invalidates the previous refresh token once a new
-    /// one is minted.
+    /// Register the listener for refreshed OIDC tokens and `M_UNKNOWN_TOKEN`
+    /// logouts, replacing any previous one.
+    ///
+    /// Call it right after login/restore, *before* the first request: that's
+    /// when an expired access token gets refreshed, and the server revokes the
+    /// previous refresh token once a new one is minted. `TokensRefreshed` is
+    /// delivered synchronously from inside the refresh, so the listener must
+    /// save the tokens before returning and must not call back into the client.
     pub fn set_session_change_listener(&self, listener: Arc<dyn SessionChangeListener>) {
-        let client = self.client().clone();
+        *self.session_change_listener.lock().unwrap() = Some(listener.clone());
+
+        // Subscribe here, not in the task, so nothing is missed before it runs.
+        let mut rx = self.client().subscribe_to_session_changes();
         let task = self.runtime.spawn(async move {
-            let mut rx = client.subscribe_to_session_changes();
             loop {
-                let change = match rx.recv().await {
-                    Ok(c) => c,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                };
-                match change {
-                    matrix_sdk::SessionChange::TokensRefreshed => {
-                        if let Some(s) = client.oauth().full_session() {
-                            let session = OidcSessionData {
-                                user_id: s.user.meta.user_id.to_string(),
-                                device_id: s.user.meta.device_id.to_string(),
-                                access_token: s.user.tokens.access_token,
-                                refresh_token: s.user.tokens.refresh_token,
-                                client_id: s.client_id.as_str().to_owned(),
-                            };
-                            listener
-                                .on_session_change(SessionChangeEvent::TokensRefreshed { session });
-                        } else {
-                            tracing::warn!(
-                                "TokensRefreshed fired but client.oauth().full_session() returned None"
-                            );
-                        }
-                    }
-                    matrix_sdk::SessionChange::UnknownToken(data) => {
+                match rx.recv().await {
+                    Ok(matrix_sdk::SessionChange::UnknownToken(data)) => {
                         listener.on_session_change(SessionChangeEvent::UnknownToken {
                             soft_logout: data.soft_logout,
                         });
                     }
+                    // Delivered by `install_token_saver`.
+                    Ok(matrix_sdk::SessionChange::TokensRefreshed) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
@@ -2671,6 +2700,73 @@ mod tests {
 
     fn client() -> ParlotteClient {
         ParlotteClient::new("http://localhost:1234", None).unwrap()
+    }
+
+    #[derive(Default)]
+    struct SessionRecorder(std::sync::Mutex<Vec<SessionChangeEvent>>);
+
+    impl SessionChangeListener for SessionRecorder {
+        fn on_session_change(&self, event: SessionChangeEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    /// The server revokes a refresh token as soon as it's used, so the new one
+    /// must reach the app before anything else happens: a sync that triggers a
+    /// refresh may only return once the listener has the new tokens.
+    #[test]
+    fn tokens_refreshed_during_first_sync_reach_listener_before_it_returns() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MatrixMockServer::new().await;
+            server.mock_versions().ok().mount().await;
+            let oauth = server.oauth();
+            oauth.mock_server_metadata().ok().mount().await;
+            oauth
+                .mock_token()
+                .ok_with_tokens("new-access", "new-refresh")
+                .mount()
+                .await;
+            server
+                .mock_sync()
+                .expect_access_token("old-access")
+                .error_unknown_token(true)
+                .mount()
+                .await;
+            server
+                .mock_sync()
+                .expect_access_token("new-access")
+                .ok(|_| {})
+                .mount()
+                .await;
+            server
+        });
+
+        let client = ParlotteClient::new(&server.uri(), None).unwrap();
+        client
+            .oidc_restore_session(OidcSessionData {
+                user_id: "@me:localhost".into(),
+                device_id: "DEV".into(),
+                access_token: "old-access".into(),
+                refresh_token: Some("old-refresh".into()),
+                client_id: "client".into(),
+            })
+            .unwrap();
+        let recorder = Arc::new(SessionRecorder::default());
+        client.set_session_change_listener(recorder.clone());
+
+        client.sync_once().unwrap();
+
+        let events = recorder.0.lock().unwrap();
+        let [SessionChangeEvent::TokensRefreshed { session }] = events.as_slice() else {
+            panic!("expected exactly one TokensRefreshed, got {events:?}");
+        };
+        assert_eq!(session.access_token, "new-access");
+        assert_eq!(session.refresh_token.as_deref(), Some("new-refresh"));
+        assert_eq!(session.user_id, "@me:localhost");
+        assert_eq!(session.client_id, "client");
     }
 
     /// Run every `(name, op)` with `arg`; collect every mismatch so one run

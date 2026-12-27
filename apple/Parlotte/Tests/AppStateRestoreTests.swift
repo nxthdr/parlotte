@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import ParlotteSDK
 @testable import ParlotteLib
@@ -72,6 +73,69 @@ struct AppStateRestoreTests {
         #expect(appState.isLoggedIn == true)
         #expect(appState.isCheckingSession == false)
         #expect(appState.loggedInUserId == "@me:x.com")
+    }
+
+    private func seedSavedOidcSession(_ appState: AppState) {
+        appState.saveOidcSession(oidcSession(access: "old-access", refresh: "old-refresh"),
+                                 homeserverURL: "http://localhost:8008")
+    }
+
+    private func oidcSession(access: String, refresh: String) -> OidcSessionData {
+        OidcSessionData(userId: "@me:x.com", deviceId: "DEV", accessToken: access,
+                        refreshToken: refresh, clientId: "client")
+    }
+
+    // Regression: the listener used to be registered only after the first
+    // sync, which is exactly when an expired token gets refreshed. The new
+    // refresh token was lost and the next launch used the revoked one.
+    @Test("Tokens refreshed during the launch sync are saved")
+    func tokensRefreshedDuringLaunchSyncAreSaved() async {
+        let (appState, mock) = setup(profile: "restore-refresh")
+        seedSavedOidcSession(appState)
+        defer { appState.clearSavedOidcSession() }
+        let refreshed = oidcSession(access: "new-access", refresh: "new-refresh")
+        mock.duringSyncOnce = { $0?.onSessionChange(event: .tokensRefreshed(session: refreshed)) }
+
+        await appState.restoreSession()
+
+        #expect(appState.isLoggedIn)
+        #expect(appState.loadOidcSession()?.accessToken == "new-access")
+        #expect(appState.loadOidcSession()?.refreshToken == "new-refresh")
+    }
+
+    @Test("Refreshed tokens are saved without waiting for the main actor")
+    func refreshedTokensAreSavedSynchronously() async throws {
+        let (appState, mock) = setup(profile: "restore-refresh-sync")
+        seedSavedOidcSession(appState)
+        defer { appState.clearSavedOidcSession() }
+        await appState.restoreSession()
+
+        // This test holds the main actor: a save that hops to it can't have
+        // run by the next line, and quitting here would lose the token.
+        let listener = try #require(mock.sessionChangeListener)
+        listener.onSessionChange(event: .tokensRefreshed(session: oidcSession(access: "a2", refresh: "r2")))
+        #expect(appState.loadOidcSession()?.refreshToken == "r2")
+    }
+
+    @Test("A session rejected during the launch sync ends logged out, not half-restored")
+    func sessionRejectedDuringLaunchSync() async {
+        let (appState, mock) = setup(profile: "restore-rejected")
+        seedSavedOidcSession(appState)
+        defer { appState.clearSavedOidcSession() }
+        mock.duringSyncOnce = { listener in
+            listener?.onSessionChange(event: .unknownToken(softLogout: false))
+            Thread.sleep(forTimeInterval: 0.1) // let the main actor handle it mid-sync
+        }
+        // What the core reports when the refresh token itself is refused.
+        mock.syncOnceError = ParlotteError.Sync(message: "failed to refresh token: invalid_grant")
+
+        await appState.restoreSession()
+
+        #expect(appState.isLoggedIn == false)
+        #expect(appState.isSyncActive == false)
+        #expect(appState.hasCompletedInitialSync == false)
+        #expect(appState.loadOidcSession() == nil)
+        #expect(appState.errorMessage != nil)
     }
 
     @Test("A login-methods probe finishing after login doesn't replace the logged-in client")

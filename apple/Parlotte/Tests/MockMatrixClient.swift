@@ -314,7 +314,13 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     func session() async -> MatrixSessionData? { sessionResult }
     func restoreSession(_ sessionData: MatrixSessionData) async throws {
     }
+    /// Runs while `syncOnce` is in flight, off the main actor like the SDK.
+    var duringSyncOnce: (@Sendable (ParlotteSessionChangeListener?) -> Void)?
     func syncOnce() async throws {
+        if let duringSyncOnce {
+            let listener = sessionChangeListener
+            await Task.detached { duringSyncOnce(listener) }.value
+        }
         try errorFor(syncOnceError)
     }
     func createRoom(name: String, isPublic: Bool) async throws -> String {
@@ -369,7 +375,10 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
     func oidcSession() async -> OidcSessionData? { nil }
     func oidcRestoreSession(_ sessionData: OidcSessionData) async throws {}
-    func setSessionChangeListener(_ listener: ParlotteSessionChangeListener) {}
+    var sessionChangeListener: ParlotteSessionChangeListener?
+    func setSessionChangeListener(_ listener: ParlotteSessionChangeListener) {
+        sessionChangeListener = listener
+    }
     func startSync(listener: ParlotteSyncListener) throws {}
     var isSyncing: Bool { false }
 

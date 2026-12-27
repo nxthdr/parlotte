@@ -329,6 +329,7 @@ public final class AppState {
             password = ""
             isLoggedIn = true
             isSyncActive = true
+            observeSessionChanges()
             try await client.syncOnce()
             await fetchProfile()
             await refreshIgnoredUsers()
@@ -411,11 +412,16 @@ public final class AppState {
     private func enterAuthenticatedState() async throws {
         isLoggedIn = true
         isSyncActive = true
+        observeSessionChanges()
+        let epoch = sessionEpoch
         do {
             try await client?.syncOnce()
         } catch {
             if error.isAuthError { throw error }
         }
+        // The server may have ended the session during any of these awaits
+        // (`handleUnknownToken`); don't bring a dead session back up.
+        guard !isStaleEpoch(epoch) else { return }
         await fetchProfile()
         await refreshIgnoredUsers()
         await refreshRecoveryState()
@@ -423,6 +429,7 @@ public final class AppState {
             isPromptingRecoveryEntry = true
         }
         await refreshRooms()
+        guard !isStaleEpoch(epoch) else { return }
         hasCompletedInitialSync = true
         startSyncLoop()
     }
@@ -1418,12 +1425,17 @@ public final class AppState {
         await sendReadReceipt(roomId: roomId)
     }
 
+    /// Must come before the session's first request: an access token that
+    /// expired while the app was closed is refreshed by that very request.
+    private func observeSessionChanges() {
+        client?.setSessionChangeListener(SessionChangeHandler(appState: self))
+    }
+
     private func startSyncLoop() {
         guard let client else { return }
         isSyncActive = true
 
         client.setVerificationListener(VerificationRequestHandler(appState: self))
-        client.setSessionChangeListener(SessionChangeHandler(appState: self))
 
         let listener = SyncUpdateHandler(appState: self)
         do {
@@ -1458,14 +1470,6 @@ public final class AppState {
 
     private var syncRestartAttempts = 0
     private let maxSyncRestartAttempts = 5
-
-    /// Invoked by `SessionChangeHandler` when matrix-sdk rotates the OIDC
-    /// tokens. MAS invalidates the previous refresh token on use, so we must
-    /// persist the new one immediately — otherwise the next app launch
-    /// restores with an already-invalid refresh token.
-    func handleTokensRefreshed(_ session: OidcSessionData) {
-        saveOidcSession(session, homeserverURL: homeserverURL)
-    }
 
     /// Invoked when the server returns `M_UNKNOWN_TOKEN`. Both paths require a
     /// fresh login. We clear all in-memory state (so the next user on this
@@ -1522,6 +1526,10 @@ public final class AppState {
     private static let defaults = UserDefaults.standard
 
     private func key(_ name: String) -> String {
+        Self.storageKey(name, profile: profile)
+    }
+
+    nonisolated private static func storageKey(_ name: String, profile: String) -> String {
         "parlotte.\(profile).\(name)"
     }
 
@@ -1606,26 +1614,41 @@ public final class AppState {
         d.set(data.userId,   forKey: key("oidc.userId"))
         d.set(data.deviceId, forKey: key("oidc.deviceId"))
         d.set(data.clientId, forKey: key("oidc.clientId"))
-        // Access + refresh tokens live in the Keychain. The OIDC refresh
-        // token is especially sensitive: it's long-lived and grants full
-        // account access without re-auth.
-        let accessOk = ParlotteKeychain.set(data.accessToken, account: key("oidc.accessToken"))
+        if !Self.saveOidcTokens(data, profile: profile) {
+            reportTokenSaveFailure()
+        }
+    }
+
+    /// Store the session's tokens in the Keychain; false if a write failed.
+    /// The OIDC refresh token is especially sensitive: it's long-lived and
+    /// grants full account access without re-auth.
+    ///
+    /// Not on the main actor: refreshed tokens are saved from inside the
+    /// refresh (`SessionChangeHandler`). The server has already revoked the old
+    /// refresh token, so waiting for the main thread would leave a window where
+    /// quitting loses the session.
+    nonisolated fileprivate static func saveOidcTokens(_ data: OidcSessionData, profile: String) -> Bool {
+        let d = UserDefaults.standard
+        let accessKey = storageKey("oidc.accessToken", profile: profile)
+        let refreshKey = storageKey("oidc.refreshToken", profile: profile)
+        let accessOk = ParlotteKeychain.set(data.accessToken, account: accessKey)
         if accessOk {
-            d.removeObject(forKey: key("oidc.accessToken"))
+            d.removeObject(forKey: accessKey)
         }
         var refreshOk = true
         if let refresh = data.refreshToken {
-            refreshOk = ParlotteKeychain.set(refresh, account: key("oidc.refreshToken"))
+            refreshOk = ParlotteKeychain.set(refresh, account: refreshKey)
         } else {
-            ParlotteKeychain.remove(key("oidc.refreshToken"))
+            ParlotteKeychain.remove(refreshKey)
         }
-        d.removeObject(forKey: key("oidc.refreshToken"))
-        if !accessOk || !refreshOk {
-            // A failed write of a rotated OIDC token is unrecoverable: MAS
-            // invalidates the old refresh token on use, so the next launch
-            // would restore with a dead token. Warn rather than fail silently.
-            errorMessage = "Couldn't securely save your session; you may need to sign in again next launch."
-        }
+        d.removeObject(forKey: refreshKey)
+        return accessOk && refreshOk
+    }
+
+    /// A failed write of a refreshed token is unrecoverable: the next launch
+    /// would restore with a revoked one. Warn rather than fail silently.
+    fileprivate func reportTokenSaveFailure() {
+        errorMessage = "Couldn't securely save your session; you may need to sign in again next launch."
     }
 
     func loadOidcSession() -> SavedOidcSession? {
@@ -1861,22 +1884,26 @@ private final class VerificationRequestHandler: ParlotteVerificationListener, @u
     }
 }
 
-/// Bridge from the matrix-sdk session-change broadcast to the main actor.
+/// Receives matrix-sdk session changes, on a background thread.
 private final class SessionChangeHandler: ParlotteSessionChangeListener, @unchecked Sendable {
     private weak var appState: AppState?
+    private let profile: String
 
+    @MainActor
     init(appState: AppState) {
         self.appState = appState
+        self.profile = appState.profile
     }
 
     func onSessionChange(event: SessionChangeEvent) {
-        Task { @MainActor [weak appState] in
-            guard let appState else { return }
-            switch event {
-            case .tokensRefreshed(let session):
-                appState.handleTokensRefreshed(session)
-            case .unknownToken(let softLogout):
-                appState.handleUnknownToken(softLogout: softLogout)
+        switch event {
+        case .tokensRefreshed(let session):
+            // Before returning, see `saveOidcTokens`.
+            guard !AppState.saveOidcTokens(session, profile: profile) else { return }
+            Task { @MainActor [weak appState] in appState?.reportTokenSaveFailure() }
+        case .unknownToken(let softLogout):
+            Task { @MainActor [weak appState] in
+                appState?.handleUnknownToken(softLogout: softLogout)
             }
         }
     }

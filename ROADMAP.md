@@ -53,6 +53,7 @@ in the code, CLAUDE.md and git history.
 
 ## Security and safety
 - [x] Password, SSO and OIDC login
+- [x] OIDC sessions survive a token refresh at launch
 - [x] End-to-end encryption
 - [x] Self-verification via emoji (SAS)
 - [x] Key backup and recovery
