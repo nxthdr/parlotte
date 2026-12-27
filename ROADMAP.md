@@ -29,6 +29,7 @@ in the code, CLAUDE.md and git history.
 - [x] Rooms open on the last message; the reading position holds while history loads
 - [x] No scroll bar in the message list: it shrank with every page of history loaded
 - [x] Rooms fill the window with history on opening
+- [x] Button to jump back to the latest message
 - [ ] No dropped frames when a page of history loads (35–75 ms today, was up to 140 ms)
 - [x] Edit, delete, reply, reactions, typing indicators
 - [x] Rich text rendering (sanitised HTML, native renderer)

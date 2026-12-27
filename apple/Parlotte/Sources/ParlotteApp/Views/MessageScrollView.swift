@@ -45,6 +45,8 @@ struct MessageScrollView<Content: View>: View {
     private static var bottomId: String { "parlotte.messageScroll.bottom" }
 
     @State private var isPinned = true
+    /// Scrolled up far enough to offer a way back.
+    @State private var isAway = false
     @State private var isTooShort = false
 
     var body: some View {
@@ -74,17 +76,27 @@ struct MessageScrollView<Content: View>: View {
             // indicator below it ("bob is typing…" overlapping the message).
             .clipped()
             .onScrollGeometryChange(for: Metrics.self, of: Metrics.init) { old, new in
+                if new.distanceToBottom < 200 { isAway = false }
                 // Only a scroll changes whether the reader is at the bottom;
                 // growth is the anchor's business. The slack forgives a nudge.
                 guard old.contentHeight == new.contentHeight,
                       old.viewportHeight == new.viewportHeight else { return }
                 isPinned = new.distanceToBottom < 40
+                isAway = new.distanceToBottom >= 200
                 // While a room opens, the offset can briefly lie past the end
                 // and then settle; that isn't the user scrolling up.
                 if old.distanceToBottom > -1, new.offset < old.offset, new.offset < new.viewportHeight {
                     onScrollToTop?()
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if isAway {
+                    JumpToLatestButton { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+                        .padding(Spacing.lg)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: isAway)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.containerSize.height > 0
                     && geometry.contentSize.height <= geometry.containerSize.height
@@ -107,6 +119,28 @@ struct MessageScrollView<Content: View>: View {
                 }
             }
         }
+    }
+}
+
+private struct JumpToLatestButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isHovered ? AppColor.accent : AppColor.textSecondary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(AppColor.surfaceRaised))
+                .overlay(Circle().strokeBorder(AppColor.border, lineWidth: 1))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Jump to the latest message")
+        .accessibilityLabel("Jump to the latest message")
     }
 }
 

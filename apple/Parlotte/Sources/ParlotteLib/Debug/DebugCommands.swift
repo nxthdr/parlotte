@@ -204,6 +204,22 @@ enum DebugCommands {
             }
             return ["samples": try await DebugScroll.flickUp(list)]
         },
+        "click": Command(args: "x y", help: "Click in the main window, in points from its top left (as in a 1x screenshot)") { a, _ in
+            guard let window = DebugScreenshot.mainWindow(), let content = window.contentView else {
+                throw DebugError.failed("no window")
+            }
+            let point = NSPoint(x: Double(try a.int("x")), y: content.bounds.height - Double(try a.int("y")))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                ) else { throw DebugError.failed("no event") }
+                window.sendEvent(event)
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return [:]
+        },
         "typing": Command(args: "on=true|false [room]", help: "Send a typing notice") { a, s in
             try await selectIfGiven(a, s)
             await s.sendTypingNotice(isTyping: a.bool("on", default: true))

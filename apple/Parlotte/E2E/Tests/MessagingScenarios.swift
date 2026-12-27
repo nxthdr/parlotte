@@ -93,6 +93,15 @@ struct MessagingScenarios {
             try await alice.cmd("send_message", ["body": "mine"])
             try await alice.wait("messages.-1.body", "eq", "mine")
             try await settlesAtBottom(alice)
+
+            // So does the button in the list's corner, and from there new
+            // messages are followed again.
+            _ = try await scroll(alice, to: "top")
+            try await alice.cmd("click", ["x": 1067, "y": 647])
+            try await settlesAtBottom(alice)
+            try await bob.cmd("send_message", ["body": "after \(long)"])
+            try await alice.wait("messages.-1.body", "contains", "after")
+            try await settlesAtBottom(alice)
         }
     }
 
