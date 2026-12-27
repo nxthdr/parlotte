@@ -75,6 +75,28 @@ struct AppStateRestoreTests {
         #expect(appState.loggedInUserId == "@me:x.com")
     }
 
+    // Regression: every window restores the session when it appears, so
+    // closing and reopening it built a second client on the same store.
+    @Test("Restoring again, as a reopened window does, keeps the running session")
+    mutating func restoringAgainDoesNothing() async throws {
+        let (appState, _) = setup(profile: "restore-again")
+        seedSavedSession(appState)
+        defer { appState.clearSavedSession() }
+        var clientsBuilt = 0
+        appState.clientFactory = { _, _ in
+            clientsBuilt += 1
+            return MockMatrixClient()
+        }
+
+        async let first: Void = appState.restoreSession()
+        async let second: Void = appState.restoreSession()
+        _ = await (first, second)
+        await appState.restoreSession()
+
+        #expect(clientsBuilt == 1)
+        #expect(appState.isLoggedIn)
+    }
+
     private func seedSavedOidcSession(_ appState: AppState) {
         appState.saveOidcSession(oidcSession(access: "old-access", refresh: "old-refresh"),
                                  homeserverURL: "http://localhost:8008")

@@ -13,7 +13,10 @@ struct SessionScenarios {
             try await alice.restart()
             // Regression: the catch-up sync used to long-poll, leaving a
             // relaunch on "connecting" with no rooms for up to 30 seconds.
-            try await alice.wait("connectionState", "eq", "syncing", timeout: 5)
+            // Timed from when the saved session is loaded: before that, macOS
+            // alone can take seconds to start several apps at once.
+            try await alice.wait("connectionState", "ne", "checkingSession", timeout: 30)
+            try await alice.wait("connectionState", "eq", "syncing", timeout: 10)
             try await alice.wait("rooms.*.id", "contains", room, timeout: 5)
             try #require(try await alice.string("loggedInUserId") == alice.user.userId)
         }

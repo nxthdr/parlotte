@@ -5,6 +5,7 @@ in the code, CLAUDE.md and git history.
 
 ## Core
 - [x] Login / logout with session persistence
+- [x] Reopening the window keeps the running session instead of connecting again
 - [x] Background sync
 - [x] Multiple profiles (separate accounts side by side)
 - [ ] Sliding sync (`SyncService` + `RoomListService`) for near-instant startup at scale

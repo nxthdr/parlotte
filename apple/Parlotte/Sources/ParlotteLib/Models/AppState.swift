@@ -18,6 +18,7 @@ public final class AppState {
     public var isLoggedIn = false
     public var isLoading = false
     public var isCheckingSession = true
+    private var isRestoringSession = false
     public var errorMessage: String?
     public var loggedInUserId: String?
     public var isSyncActive = false
@@ -434,7 +435,14 @@ public final class AppState {
         startSyncLoop()
     }
 
+    /// Bring back the saved session, if any. Every window calls this when it
+    /// appears, so it does nothing once there is a session, or while another
+    /// call is restoring it.
     public func restoreSession() async {
+        guard !isLoggedIn, !isRestoringSession else { return }
+        isRestoringSession = true
+        defer { isRestoringSession = false }
+
         if let savedOidc = loadOidcSession() {
             await restoreOidcSession(savedOidc)
             return
