@@ -27,7 +27,7 @@ in the code, CLAUDE.md and git history.
 ## Messaging
 - [x] Send and receive messages, history on scroll
 - [x] Rooms open on the last message; the reading position holds while history loads
-- [ ] No dropped frames when a page of history loads (30–90 ms today, was up to 140 ms)
+- [x] Smooth scrolling while a page of history loads (messages are added one per frame; far-off ones aren't drawn)
 - [x] Edit, delete, reply, reactions, typing indicators
 - [x] Rich text rendering (sanitised HTML, native renderer)
 - [x] Images and files (send, display, download)

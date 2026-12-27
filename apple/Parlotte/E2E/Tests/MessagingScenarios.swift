@@ -125,6 +125,20 @@ struct MessagingScenarios {
                 try #require(try #require(try await alice.int("messages.#")) > count)
                 try await flickMovesOnlyWithTheFingers(alice)
             }
+
+            // Messages far off screen aren't drawn, only given the room they
+            // need; going from end to end must not change the list's height.
+            while try await alice.state("hasMoreMessages") as? Bool == true {
+                try await alice.cmd("load_older")
+            }
+            try await Task.sleep(for: .seconds(2))
+            let full = try await scroll(alice, to: "bottom").scrollable
+            for end in ["top", "bottom", "top", "bottom"] {
+                _ = try await scroll(alice, to: end)
+                try await Task.sleep(for: .milliseconds(300))
+                try #require(try await scroll(alice).scrollable == full)
+            }
+            try await settlesAtBottom(alice)
         }
     }
 
