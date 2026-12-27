@@ -5,6 +5,9 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppState.self) private var appState
 
+    /// Which state the window is currently sized for (`nil` before launch sizing).
+    @State private var sizedForLoggedIn: Bool?
+
     private static let loginSize    = NSSize(width: 360, height: 560)
     private static let loginMinSize = NSSize(width: 360, height: 560)
     private static let mainSize     = NSSize(width: 1100, height: 750)
@@ -20,6 +23,11 @@ struct ContentView: View {
                 LoginView()
             }
         }
+        .onAppear {
+            // Size for the expected outcome before anything is shown, so
+            // restoring a session doesn't visibly resize the window.
+            applyLaunchSize()
+        }
         .task {
             await appState.restoreSession()
         }
@@ -33,25 +41,47 @@ struct ContentView: View {
         }
     }
 
-    private func applyWindowSize(loggedIn: Bool) {
-        if loggedIn {
-            resizeWindow(to: Self.mainSize, minSize: Self.mainMinSize)
-        } else {
-            resizeWindow(to: Self.loginSize, minSize: Self.loginMinSize)
+    static func initialSize(hasSavedSession: Bool) -> CGSize {
+        hasSavedSession ? mainSize : loginSize
+    }
+
+    private func applyLaunchSize() {
+        let loggedIn = appState.isCheckingSession ? appState.hasSavedSession : appState.isLoggedIn
+        sizedForLoggedIn = loggedIn
+        guard let window else { return }
+        let minSize = loggedIn ? Self.mainMinSize : Self.loginMinSize
+        window.minSize = minSize
+        // Keep the frame macOS restored from the last run (the user may have
+        // resized the window) unless it belongs to the other screen.
+        let current = window.frame.size
+        let fits = loggedIn
+            ? current.width >= minSize.width && current.height >= minSize.height
+            : current == Self.loginSize
+        if !fits {
+            resize(window, to: loggedIn ? Self.mainSize : Self.loginSize, animate: false)
         }
     }
 
-    private func resizeWindow(to size: NSSize, minSize: NSSize) {
-        guard let window = NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first else { return }
-        window.minSize = minSize
-        window.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    /// Switch between the login and main window sizes. No-op when the window
+    /// is already sized for that state, so it never overrides the user's size.
+    private func applyWindowSize(loggedIn: Bool) {
+        guard sizedForLoggedIn != loggedIn, let window else { return }
+        sizedForLoggedIn = loggedIn
+        window.minSize = loggedIn ? Self.mainMinSize : Self.loginMinSize
+        resize(window, to: loggedIn ? Self.mainSize : Self.loginSize, animate: true)
+    }
+
+    private var window: NSWindow? {
+        NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first
+    }
+
+    private func resize(_ window: NSWindow, to size: NSSize, animate: Bool) {
         let oldFrame = window.frame
         let newOrigin = NSPoint(
             x: oldFrame.midX - size.width / 2,
             y: oldFrame.midY - size.height / 2
         )
-        let newFrame = NSRect(origin: newOrigin, size: size)
-        window.setFrame(newFrame, display: true, animate: true)
+        window.setFrame(NSRect(origin: newOrigin, size: size), display: true, animate: animate)
     }
 }
 

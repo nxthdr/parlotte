@@ -55,6 +55,108 @@ struct MessagingScenarios {
         }
     }
 
+    @Test("A long room opens on its last message and scrolls only when it should")
+    func scrollPosition() async throws {
+        try await E2EWorld.run("scroll position") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Long", owner: alice, member: bob)
+            let other = try #require(try await alice.cmd("create_room", ["name": "Other"])["roomId"] as? String)
+            let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
+            for i in 1...24 {
+                try await alice.cmd("send_message", ["room": room, "body": i % 3 == 0 ? "\(i) \(long)" : "message \(i)"])
+            }
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+            try await bob.wait("messages.-1.body", "contains", "24 ")
+
+            // Opening the room, from cache, lands on the last message.
+            for _ in 1...3 {
+                try await alice.open(other)
+                try await alice.open(room)
+                try await alice.wait("messages.-1.body", "contains", "24 ")
+                try await settlesAtBottom(alice)
+            }
+
+            // At the bottom, the list follows incoming messages.
+            try await bob.cmd("send_message", ["body": "follow \(long)"])
+            try await alice.wait("messages.-1.body", "contains", "follow")
+            try await settlesAtBottom(alice)
+
+            // In scrollback, an incoming message doesn't move the reader...
+            let before = try await scroll(alice, to: "top")
+            try #require(before.fromBottom > 100)
+            try await bob.cmd("send_message", ["body": "stay \(long)"])
+            try await alice.wait("messages.-1.body", "contains", "stay")
+            try await Task.sleep(for: .milliseconds(500))
+            try #require(try await scroll(alice).fromBottom > before.fromBottom)
+
+            // ...but sending one does.
+            try await alice.cmd("send_message", ["body": "mine"])
+            try await alice.wait("messages.-1.body", "eq", "mine")
+            try await settlesAtBottom(alice)
+        }
+    }
+
+    @Test("Older messages load while scrolling up without moving what's on screen")
+    func historyOnScroll() async throws {
+        try await E2EWorld.run("history on scroll") { w in
+            let alice = try await w.app(for: w.user("alice"))
+            let room = try #require(try await alice.cmd("create_room", ["name": "History"])["roomId"] as? String)
+            try await alice.open(room)
+            let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
+            for i in 1...80 {
+                try await alice.cmd("send_message", ["room": room, "body": i % 4 == 0 ? "\(i) \(long)" : "message \(i)"])
+            }
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+
+            // A relaunch opens on the latest cached chunk, not the whole room.
+            // Repeated because the page lands on a different frame each time.
+            for _ in 1...3 {
+                try await alice.restart()
+                try await alice.wait("rooms.*.id", "contains", room)
+                try await alice.open(room)
+                try await alice.wait("messages.-1.body", "contains", "80 ")
+                try await settlesAtBottom(alice)
+                let count = try #require(try await alice.int("messages.#"))
+                try #require(count < 80)
+
+                // Pages land mid-gesture. The list must go exactly where the
+                // fingers send it: a jump shows up as movement nobody asked for.
+                try await flickMovesOnlyWithTheFingers(alice)
+                try #require(try #require(try await alice.int("messages.#")) > count)
+                try await flickMovesOnlyWithTheFingers(alice)
+            }
+        }
+    }
+
+    private func flickMovesOnlyWithTheFingers(_ app: E2EApp) async throws {
+        let samples = try #require(try await app.cmd("flick")["samples"] as? [[String: Int]])
+        let start = try #require(samples.first?["fromBottom"])
+        for sample in samples {
+            let moved = try #require(sample["fromBottom"]) - start
+            let sent = try #require(sample["sent"])
+            // The list may trail the fingers by a few 40 pt frames.
+            try #require((-2...200).contains(sent - moved), "sent \(sent), moved \(moved)")
+        }
+        let end = try #require(samples.last)
+        try #require(abs(try #require(end["sent"]) - (try #require(end["fromBottom"]) - start)) <= 2)
+    }
+
+    private func scroll(_ app: E2EApp, to: String? = nil) async throws -> (fromBottom: Int, scrollable: Int) {
+        let r = try await app.cmd("scroll", to.map { ["to": $0] } ?? [:])
+        return (try #require(r["fromBottom"] as? Int), try #require(r["scrollable"] as? Int))
+    }
+
+    /// At the bottom of a list that does scroll — and still there after the
+    /// layout passes that follow.
+    private func settlesAtBottom(_ app: E2EApp) async throws {
+        try await eventually("the message list to be at the bottom") {
+            let first = try await scroll(app)
+            guard first.scrollable > 0, abs(first.fromBottom) <= 2 else { return false }
+            try await Task.sleep(for: .milliseconds(400))
+            return abs(try await scroll(app).fromBottom) <= 2
+        }
+    }
+
     @Test("Unread count rises in the background and clears when the room is opened; typing shows")
     func unreadAndTyping() async throws {
         try await E2EWorld.run("unread and typing") { w in

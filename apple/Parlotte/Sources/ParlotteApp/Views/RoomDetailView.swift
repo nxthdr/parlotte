@@ -261,7 +261,7 @@ struct RoomDetailView: View {
         let visible = appState.visibleMessages
         return MessageScrollView(
             lastItemId: visible.last?.itemId,
-            firstItemId: visible.first?.itemId,
+            lastItemIsOwn: visible.last.map { $0.sender == appState.loggedInUserId } ?? false,
             onScrollToTop: {
                 if appState.hasMoreMessages && !appState.isLoadingMoreMessages {
                     Task { await appState.loadMoreMessages() }
@@ -269,7 +269,9 @@ struct RoomDetailView: View {
             }
         ) {
             VStack(alignment: .leading, spacing: 6) {
-                if appState.hasMoreMessages {
+                // Constant height, and kept once everything is loaded: a change
+                // here would shift the messages the user is reading.
+                if appState.hasMoreMessages || !visible.isEmpty {
                     HStack {
                         Spacer()
                         if appState.isLoadingMoreMessages {
@@ -279,7 +281,7 @@ struct RoomDetailView: View {
                             Text("Loading...")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(AppColor.textTertiary)
-                        } else {
+                        } else if appState.hasMoreMessages {
                             Button {
                                 Task { await appState.loadMoreMessages() }
                             } label: {
@@ -295,7 +297,7 @@ struct RoomDetailView: View {
                         }
                         Spacer()
                     }
-                    .padding(.vertical, Spacing.md)
+                    .frame(height: 40)
                 }
 
                 ForEach(Array(visible.enumerated()), id: \.element.itemId) { index, message in
@@ -344,6 +346,7 @@ struct RoomDetailView: View {
                             Task { await appState.toggleReaction(eventId: message.eventId, key: key) }
                         }
                     )
+                    .messageRow(id: message.itemId)
                 }
 
                 // Empty conversation state

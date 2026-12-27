@@ -26,6 +26,8 @@ in the code, CLAUDE.md and git history.
 
 ## Messaging
 - [x] Send and receive messages, history on scroll
+- [x] Rooms open on the last message; the reading position holds while history loads
+- [ ] No freeze when a page of history loads (50–140 ms today, grows with the messages loaded)
 - [x] Edit, delete, reply, reactions, typing indicators
 - [x] Rich text rendering (sanitised HTML)
 - [x] Images and files (send, display, download)

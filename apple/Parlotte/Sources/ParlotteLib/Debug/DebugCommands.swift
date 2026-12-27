@@ -1,5 +1,5 @@
 #if DEBUG
-import Foundation
+import AppKit
 import ParlotteSDK
 
 /// The debug IPC command table: one entry per user-facing action on AppState.
@@ -178,6 +178,31 @@ enum DebugCommands {
             try await selectIfGiven(a, s)
             await s.loadMoreMessages()
             return ["hasMoreMessages": s.hasMoreMessages, "messages": s.messages.count]
+        },
+        "scroll": Command(args: "[to=top|bottom]", help: "Scroll the message list (optional) and report its position in points") { a, _ in
+            guard let list = DebugScreenshot.messageScrollView(), let document = list.documentView else {
+                throw DebugError.failed("no message list on screen")
+            }
+            let clip = list.contentView
+            @MainActor func maxY() -> CGFloat { max(0, document.frame.height - clip.bounds.height) }
+            if let to = a.optString("to") {
+                guard ["top", "bottom"].contains(to) else { throw DebugError.badRequest("to must be top or bottom") }
+                clip.scroll(to: NSPoint(x: clip.bounds.minX, y: to == "top" ? 0 : maxY()))
+                list.reflectScrolledClipView(clip)
+                // Let SwiftUI observe the new offset before the next command.
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            return [
+                "fromTop": Int(clip.bounds.minY.rounded()),
+                "fromBottom": Int((maxY() - clip.bounds.minY).rounded()),
+                "scrollable": Int(maxY().rounded()),
+            ]
+        },
+        "flick": Command(args: "", help: "Flick the message list up like a trackpad; returns per-frame positions") { _, _ in
+            guard let list = DebugScreenshot.messageScrollView() else {
+                throw DebugError.failed("no message list on screen")
+            }
+            return ["samples": try await DebugScroll.flickUp(list)]
         },
         "typing": Command(args: "on=true|false [room]", help: "Send a typing notice") { a, s in
             try await selectIfGiven(a, s)

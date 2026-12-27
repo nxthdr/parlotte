@@ -1541,6 +1541,15 @@ public final class AppState {
         }
     }
 
+    /// Whether a saved session exists, i.e. launch will try to restore one.
+    /// Cheap (no Keychain access), so the window can be created at the right
+    /// size before `restoreSession` runs.
+    public var hasSavedSession: Bool {
+        let d = Self.defaults
+        return d.string(forKey: key("userId")) != nil
+            || d.string(forKey: key("oidc.userId")) != nil
+    }
+
     func loadSession() -> SavedSession? {
         let d = Self.defaults
         guard

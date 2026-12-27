@@ -63,6 +63,17 @@ enum DebugScreenshot {
             .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
+    /// The open room's message list: the widest scroll view in the main window
+    /// (the other one is the sidebar).
+    static func messageScrollView() -> NSScrollView? {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap(scrollViews)
+        }
+        guard let content = mainWindow()?.contentView else { return nil }
+        return scrollViews(in: content).max { $0.frame.width < $1.frame.width }
+    }
+
     private static func render(_ view: NSView, scale: CGFloat) -> NSBitmapImageRep? {
         view.layoutSubtreeIfNeeded()
         guard let rep = makeRep(size: view.bounds.size, scale: scale) else { return nil }

@@ -89,7 +89,7 @@ struct ParlotteApp: App {
                     if Self.isHeadless { HeadlessWindowConfigurator() }
                 }
         }
-        .defaultSize(width: 800, height: 600)
+        .defaultSize(ContentView.initialSize(hasSavedSession: appState.hasSavedSession))
         .windowStyle(.hiddenTitleBar)
     }
 

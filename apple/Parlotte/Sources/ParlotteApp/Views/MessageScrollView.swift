@@ -1,89 +1,57 @@
 import SwiftUI
 
-/// Pure SwiftUI message list. Three well-known patterns, nothing exotic:
+/// Pure SwiftUI message list.
 ///
-/// 1. **Scroll to bottom** via a stable sentinel `.id` at the end of the content.
-///    Works on first appear, after sending, and after receiving — the
-///    `ScrollViewReader` proxy always has an unambiguous target, independent
-///    of message ids.
-/// 2. **Preserve position on prepend** by scrolling to the *previously first*
-///    message id with `anchor: .top` as soon as older messages are added.
-///    SwiftUI keeps that anchor pinned on screen, so the user's reading
-///    context survives pagination.
-/// 3. **Load-older detection** with a `GeometryReader`-backed preference at
-///    the top of the content. Whenever the top sentinel becomes visible we
-///    fire `onScrollToTop` once (re-arming only after it leaves the viewport),
-///    so the callback is not spammed while the user lingers at the top.
-///
-/// The `lastItemId` / `firstItemId` inputs drive the two id-based scrolls
-/// declaratively — no NSScrollView, no frame observers, no manual height
-/// math, and so no NSHostingView "content taller than reported height"
-/// clipping bugs.
+/// 1. **Stick to bottom** is `defaultScrollAnchor(.bottom)` alone: it opens at
+///    the last message and stays there while the content or viewport changes
+///    size, until the user scrolls away. Don't add a `scrollTo(bottom)` on
+///    appear or on new messages "to be safe": on macOS, a `scrollTo` issued
+///    while the anchor has already put us at the bottom throws the list back
+///    up, so rooms opened short of their last message.
+/// 2. **Hold the reading position** in scrollback while content above changes
+///    height: `ScrollHold`.
+/// 3. **Load-older detection**: scrolling up within a viewport of the top
+///    fires `onScrollToTop`, so history is usually there before the user
+///    reaches it. It fires on every such scroll; the callee ignores calls
+///    while a load is running or when there is nothing left to load.
 struct MessageScrollView<Content: View>: View {
     let lastItemId: String?
-    let firstItemId: String?
+    /// Whether the last item is the user's own: sending jumps to the bottom
+    /// even from scrollback.
+    let lastItemIsOwn: Bool
     let content: Content
     let onScrollToTop: (() -> Void)?
 
     init(
         lastItemId: String?,
-        firstItemId: String?,
+        lastItemIsOwn: Bool = false,
         onScrollToTop: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.lastItemId = lastItemId
-        self.firstItemId = firstItemId
+        self.lastItemIsOwn = lastItemIsOwn
         self.onScrollToTop = onScrollToTop
         self.content = content()
     }
 
-    // Stable sentinel ids so scroll-to-bottom / top-visibility always have an
+    // Stable sentinel id so scroll-to-bottom always has an
     // unambiguous target even on empty rooms or during content churn.
     private static var bottomId: String { "parlotte.messageScroll.bottom" }
-    private static var topId: String { "parlotte.messageScroll.top" }
-    private static var coordSpace: String { "parlotte.messageScroll" }
 
-    @State private var isNearBottom = true
-    @State private var topVisible = false
-    @State private var didInitialScroll = false
+    @State private var isPinned = true
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    // Top sentinel — its visibility doubles as the load-older trigger.
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.topId)
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: TopVisiblePreferenceKey.self,
-                                    value: geo.frame(in: .named(Self.coordSpace)).minY > -1
-                                )
-                            }
-                        )
-
                     content
 
-                    // Bottom sentinel — its visibility tells us whether auto-
-                    // scroll on new messages should fire. We use a 40pt slack
-                    // so a brief overscroll or the typing indicator doesn't
-                    // unstick us from "at bottom".
+                    // Bottom sentinel — the scroll-to-bottom target.
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomId)
-                        .background(
-                            GeometryReader { geo in
-                                let viewportBottom = geo.frame(in: .global).maxY
-                                let anchorTop = geo.frame(in: .global).minY
-                                Color.clear.preference(
-                                    key: BottomVisiblePreferenceKey.self,
-                                    value: anchorTop <= viewportBottom + 40
-                                )
-                            }
-                        )
                 }
+                .holdsScrollPosition()
             }
             // Pin content to the bottom: when a conversation is shorter than the
             // viewport, the messages sit just above the composer (like every
@@ -94,61 +62,41 @@ struct MessageScrollView<Content: View>: View {
             // message can draw past the bottom edge onto the sibling typing
             // indicator below it ("bob is typing…" overlapping the message).
             .clipped()
-            .coordinateSpace(name: Self.coordSpace)
-            .onAppear {
-                // Defer the initial jump until after SwiftUI lays out — calling
-                // `scrollTo` before the scroll view has measured is a no-op.
-                DispatchQueue.main.async {
-                    proxy.scrollTo(Self.bottomId, anchor: .bottom)
-                    didInitialScroll = true
+            .onScrollGeometryChange(for: Metrics.self, of: Metrics.init) { old, new in
+                // Only a scroll changes whether the reader is at the bottom;
+                // growth is the anchor's business. The slack forgives a nudge.
+                guard old.contentHeight == new.contentHeight,
+                      old.viewportHeight == new.viewportHeight else { return }
+                isPinned = new.distanceToBottom < 40
+                // While a room opens, the offset can briefly lie past the end
+                // and then settle; that isn't the user scrolling up.
+                if old.distanceToBottom > -1, new.offset < old.offset, new.offset < new.viewportHeight {
+                    onScrollToTop?()
                 }
             }
             .onChange(of: lastItemId) { _, _ in
-                // Only auto-scroll when the user was already near the bottom —
-                // never yank them out of scrollback to see something that just
-                // arrived.
-                guard isNearBottom else { return }
+                // At the bottom the anchor follows new messages. In scrollback
+                // stay put, unless the user sent the message themselves.
+                guard lastItemIsOwn, !isPinned else { return }
                 DispatchQueue.main.async {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(Self.bottomId, anchor: .bottom)
-                    }
+                    proxy.scrollTo(Self.bottomId, anchor: .bottom)
                 }
-            }
-            .onChange(of: firstItemId) { oldValue, newValue in
-                // Older messages were prepended (firstItemId moved to something
-                // earlier). Pin the user's view to the message that *used* to
-                // be first, so their reading context doesn't jump up to the
-                // newly-loaded content. Only do this after the initial scroll,
-                // since the first set-from-nil isn't a prepend.
-                guard let oldValue, oldValue != newValue, didInitialScroll else { return }
-                DispatchQueue.main.async {
-                    proxy.scrollTo(oldValue, anchor: .top)
-                }
-            }
-            .onPreferenceChange(TopVisiblePreferenceKey.self) { visible in
-                // Edge-triggered: fire once per top visit, re-arm after leaving.
-                if visible && !topVisible && didInitialScroll {
-                    onScrollToTop?()
-                }
-                topVisible = visible
-            }
-            .onPreferenceChange(BottomVisiblePreferenceKey.self) { atBottom in
-                isNearBottom = atBottom
             }
         }
     }
 }
 
-private struct TopVisiblePreferenceKey: PreferenceKey {
-    static var defaultValue = false
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = nextValue()
-    }
-}
+/// The scroll geometry that decides pinning and loading older messages.
+private struct Metrics: Equatable {
+    let contentHeight: CGFloat
+    let viewportHeight: CGFloat
+    let distanceToBottom: CGFloat
+    let offset: CGFloat
 
-private struct BottomVisiblePreferenceKey: PreferenceKey {
-    static var defaultValue = true
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = nextValue()
+    init(_ geometry: ScrollGeometry) {
+        contentHeight = geometry.contentSize.height
+        viewportHeight = geometry.containerSize.height
+        distanceToBottom = geometry.contentSize.height - geometry.visibleRect.maxY
+        offset = geometry.visibleRect.minY
     }
 }
