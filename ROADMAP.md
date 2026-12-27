@@ -5,10 +5,9 @@ in the code, CLAUDE.md and git history.
 
 ## Core
 - [x] Login / logout with session persistence
-- [x] Reopening the window keeps the running session instead of connecting again
 - [x] Background sync
 - [x] Multiple profiles (separate accounts side by side)
-- [ ] Sliding sync (`SyncService` + `RoomListService`) for near-instant startup at scale
+- [ ] Sliding sync for near-instant startup at scale
 
 ## Rooms
 - [x] Room list sorted by recent activity, split into direct messages and rooms
@@ -26,16 +25,10 @@ in the code, CLAUDE.md and git history.
 - [ ] Create spaces, add rooms, space settings and permissions
 
 ## Messaging
-- [x] Send and receive messages, history on scroll
-- [x] Rooms open on the last message; the reading position holds while history loads
-- [x] No scroll bar in the message list: it shrank with every page of history loaded
-- [x] Rooms fill the window with history on opening
-- [x] Button to jump back to the latest message
-- [x] No dropped frames while scrolling: history loads ahead, while the list is still
-- [x] Long messages are only built near the visible part of the list, so a page of them no longer freezes the scroll (~400 ms before)
-- [ ] No dropped frames when scrolling up very fast without ever pausing (up to ~110 ms per page today)
+- [x] Send and receive messages
+- [x] Smooth scrolling through message history
 - [x] Edit, delete, reply, reactions, typing indicators
-- [x] Rich text rendering (sanitised HTML, native renderer)
+- [x] Rich text rendering
 - [x] Images and files (send, display, download)
 - [ ] Voice messages
 - [ ] Threads
@@ -59,13 +52,12 @@ in the code, CLAUDE.md and git history.
 
 ## Security and safety
 - [x] Password, SSO and OIDC login
-- [x] OIDC sessions survive a token refresh at launch
 - [x] End-to-end encryption
 - [x] Self-verification via emoji (SAS)
 - [x] Key backup and recovery
 - [x] Ignore / block users
 - [x] Report messages to the homeserver's administrators
-- [x] Hardening: tokens in the Keychain, sanitised message HTML, loopback-only SSO callback, authenticated debug IPC
+- [x] Security hardening (credential storage, message rendering, login)
 - [ ] Nudge to set up recovery
 - [ ] QR verification, verifying other users, device trust badges
 - [ ] Device management (list, rename, sign out other sessions)
@@ -78,17 +70,12 @@ in the code, CLAUDE.md and git history.
 - [ ] Quick switcher (Cmd+K)
 
 ## Testing and CI
-- [x] Rust unit tests (input validation, error mapping) and integration tests against Synapse
-- [x] Swift state-management tests
-- [x] Scriptable app: debug IPC, `scripts/pctl`, headless mode, in-process screenshots
-- [x] End-to-end scenario suite (`make e2e`): real headless app instances against Synapse
-- [x] CI on every push: Rust, integration, Swift and e2e, with failure artifacts
+- [x] Unit, integration and end-to-end tests
+- [x] Scriptable app for automated testing
+- [x] CI on every push
 
 ## Release
-- [x] App icon, name, screenshots, listing copy, support and privacy pages
-- [x] Privacy manifest, sandbox, signing, export compliance
-- [x] Apple-Silicon-only stripped build
-- [x] TestFlight builds (latest: 16)
-- [x] App Review notes and demo-account setup (`branding/app-store/copy.txt`)
-- [x] Demo account seeded (matrix.org)
+- [x] App Store listing and compliance
+- [x] TestFlight builds
+- [x] App Review preparation
 - [ ] Submitted for App Store review

@@ -180,11 +180,14 @@ When adding a new feature:
 
 ## Roadmap
 
-`ROADMAP.md` at the repo root tracks shipped and planned features. **Always
-update it before committing** — tick off boxes for work that just landed, or
-add new entries for features introduced in the commit. The roadmap is the
-canonical "what's done" source; commits that ship visible features without a
-corresponding roadmap update create drift between intent and reality.
+`ROADMAP.md` at the repo root tracks shipped and planned features, and is the
+canonical "what's done" source. When a commit ships or plans a user-visible
+feature, **update it before committing**: tick its box, or add an entry.
+
+**Keep it general**: one short line per feature, in words a user would
+recognise. Bug fixes, performance work, refactors, measurements and
+implementation details don't get entries; they belong in commit messages. If
+the work improves a feature already listed, leave the roadmap alone.
 
 ## Coding Conventions
 
