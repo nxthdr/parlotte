@@ -10,7 +10,9 @@ import SwiftUI
 ///    up, so rooms opened short of their last message.
 /// 2. **Hold the reading position** in scrollback while content above changes
 ///    height: `ScrollHold`.
-/// 3. **Load-older detection**: scrolling up within a viewport of the top
+/// 3. **Fill the window**: a list too short to scroll can't ask for more by
+///    being scrolled, so history loads until it fills the viewport.
+/// 4. **Load-older detection**: scrolling up within a viewport of the top
 ///    fires `onScrollToTop`, so history is usually there before the user
 ///    reaches it. It fires on every such scroll; the callee ignores calls
 ///    while a load is running or when there is nothing left to load.
@@ -21,16 +23,20 @@ struct MessageScrollView<Content: View>: View {
     let lastItemIsOwn: Bool
     let content: Content
     let onScrollToTop: (() -> Void)?
+    /// Loads one page, returning whether that worked. `nil`: nothing to load.
+    let fill: (() async -> Bool)?
 
     init(
         lastItemId: String?,
         lastItemIsOwn: Bool = false,
         onScrollToTop: (() -> Void)? = nil,
+        fill: (() async -> Bool)? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.lastItemId = lastItemId
         self.lastItemIsOwn = lastItemIsOwn
         self.onScrollToTop = onScrollToTop
+        self.fill = fill
         self.content = content()
     }
 
@@ -39,6 +45,7 @@ struct MessageScrollView<Content: View>: View {
     private static var bottomId: String { "parlotte.messageScroll.bottom" }
 
     @State private var isPinned = true
+    @State private var isTooShort = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -76,6 +83,19 @@ struct MessageScrollView<Content: View>: View {
                 // and then settle; that isn't the user scrolling up.
                 if old.distanceToBottom > -1, new.offset < old.offset, new.offset < new.viewportHeight {
                     onScrollToTop?()
+                }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.containerSize.height > 0
+                    && geometry.contentSize.height <= geometry.containerSize.height
+            } action: { _, isTooShort in
+                self.isTooShort = isTooShort
+            }
+            .task(id: isTooShort && fill != nil) {
+                // One page may hold few messages, or none that are displayed.
+                while isTooShort, let fill, !Task.isCancelled {
+                    let loaded = await fill()
+                    try? await Task.sleep(for: loaded ? .milliseconds(100) : .seconds(3))
                 }
             }
             .onChange(of: lastItemId) { _, _ in

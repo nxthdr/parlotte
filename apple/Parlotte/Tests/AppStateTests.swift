@@ -133,6 +133,21 @@ struct AppStateTests {
         #expect(appState.messages[0].body == "Three")
     }
 
+    @Test("History can load again after the timeline is cut back to its newest messages")
+    mutating func timelineCutBackAllowsLoadingAgain() async {
+        let room = "!room:example.com"
+        let a = makeMessage(eventId: "$a:x.com", body: "One")
+        let b = makeMessage(eventId: "$b:x.com", body: "Two")
+        let c = makeMessage(eventId: "$c:x.com", body: "Three")
+        appState.handleTimelineUpdate(roomId: room, messages: [a, b])
+        appState.hasMoreMessages = false // the start was reached
+
+        appState.handleTimelineUpdate(roomId: room, messages: [a, b, c])
+        #expect(!appState.hasMoreMessages)
+        appState.handleTimelineUpdate(roomId: room, messages: [c])
+        #expect(appState.hasMoreMessages)
+    }
+
     @Test("Timeline snapshot for a different room is discarded")
     mutating func timelineSnapshotForOtherRoomDiscarded() async {
         appState.handleTimelineUpdate(

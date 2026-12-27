@@ -7,8 +7,6 @@ import UniformTypeIdentifiers
 struct RoomDetailView: View {
     @Environment(AppState.self) private var appState
     @State private var messageText = ""
-    /// Loaded history above this message is still being revealed.
-    @State private var oldestShownId: String?
     @State private var showLeaveConfirm = false
     @State private var showMembers = false
     @State private var showSettings = false
@@ -129,7 +127,6 @@ struct RoomDetailView: View {
             // indicator below.
             Color.clear
                 .overlay { messageList }
-                .task(id: appState.visibleMessages.first?.itemId) { await revealOlderMessages() }
 
             // Typing indicator. This row is ALWAYS present at a fixed height so
             // the message list's frame never changes when someone starts or
@@ -256,37 +253,24 @@ struct RoomDetailView: View {
         }
     }
 
-    /// Reveals loaded history one message per frame, newest first. Building a
-    /// whole page at once drops several frames in the middle of a scroll, and
-    /// even two long messages can take more than one.
-    private func revealOlderMessages() async {
-        while !Task.isCancelled {
-            let visible = appState.visibleMessages
-            let next = max(0, firstShownIndex(in: visible) - 1)
-            oldestShownId = visible.isEmpty ? nil : visible[next].itemId
-            guard next > 0 else { return }
-            try? await Task.sleep(for: .milliseconds(16))
-        }
-    }
-
-    private func firstShownIndex(in messages: [MessageInfo]) -> Int {
-        guard let oldestShownId else { return 0 }
-        return messages.firstIndex { $0.itemId == oldestShownId } ?? 0
-    }
-
     private var messageList: some View {
+        // Snapshot once. `visibleMessages` is a computed property that re-filters
+        // on every access, so enumerating it and *also* subscripting it with
+        // `[index - 1]` can desync (a sync tick or sheet presentation re-renders
+        // mid-flight) and crash with "Index out of range". Bind it to a single
+        // local so the enumerated array and the subscripts are the same value.
         let visible = appState.visibleMessages
-        let firstShown = firstShownIndex(in: visible)
         return MessageScrollView(
             lastItemId: visible.last?.itemId,
             lastItemIsOwn: visible.last.map { $0.sender == appState.loggedInUserId } ?? false,
             onScrollToTop: {
-                if firstShown == 0, appState.hasMoreMessages, !appState.isLoadingMoreMessages {
+                if appState.hasMoreMessages && !appState.isLoadingMoreMessages {
                     Task { await appState.loadMoreMessages() }
                 }
-            }
+            },
+            fill: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil
         ) {
-            VStack(alignment: .leading, spacing: MessageRowView.spacing) {
+            VStack(alignment: .leading, spacing: 6) {
                 // Constant height, and kept once everything is loaded: a change
                 // here would shift the messages the user is reading.
                 if appState.hasMoreMessages || !visible.isEmpty {
@@ -318,9 +302,53 @@ struct RoomDetailView: View {
                     .frame(height: 40)
                 }
 
-                ForEach(MessageRow.rows(for: visible, from: firstShown)) { row in
-                    MessageRowView(row: row) { replyingTo = row.message }
-                        .equatable()
+                ForEach(Array(visible.enumerated()), id: \.element.itemId) { index, message in
+                    if index == 0 {
+                        DateSeparator(timestamp: message.timestampMs)
+                    } else {
+                        let prevDate = Self.calendarDay(visible[index - 1].timestampMs)
+                        let thisDate = Self.calendarDay(message.timestampMs)
+                        if prevDate != thisDate {
+                            DateSeparator(timestamp: message.timestampMs)
+                        }
+                    }
+
+                    let isGrouped: Bool = {
+                        guard index > 0, index - 1 < visible.count else { return false }
+                        let prev = visible[index - 1]
+                        guard prev.sender == message.sender else { return false }
+                        // Group if within 5 minutes
+                        let gap = message.timestampMs > prev.timestampMs
+                            ? message.timestampMs - prev.timestampMs
+                            : 0
+                        if gap > 5 * 60 * 1000 { return false }
+                        // Don't group across day boundaries
+                        let prevDay = Self.calendarDay(prev.timestampMs)
+                        let thisDay = Self.calendarDay(message.timestampMs)
+                        return prevDay == thisDay
+                    }()
+
+                    MessageBubble(
+                        message: message,
+                        isOwnMessage: message.sender == appState.loggedInUserId,
+                        isGrouped: isGrouped,
+                        repliedMessage: message.repliedToEventId.flatMap { replyId in
+                            visible.first { $0.eventId == replyId }
+                        },
+                        onReply: {
+                            replyingTo = message
+                        },
+                        onEdit: { newBody in
+                            Task { await appState.editMessage(eventId: message.eventId, newBody: newBody) }
+                        },
+                        onDelete: {
+                            Task { await appState.deleteMessage(eventId: message.eventId) }
+                        },
+                        onReact: { key in
+                            Task { await appState.toggleReaction(eventId: message.eventId, key: key) }
+                        }
+                    )
+                    .messageRow(id: message.itemId)
                 }
 
                 // Empty conversation state
@@ -401,6 +429,34 @@ private struct TypingIndicator: View {
     }
 }
 
+/// An avatar, and next to it a column taking the remaining width.
+///
+/// Not an `HStack`: to find out how flexible the column is, that lays out its
+/// text at extreme widths first, only to discard the result. Most of the time
+/// spent showing new messages went there.
+private struct AvatarRowLayout: SwiftUI.Layout {
+    let avatarWidth: CGFloat
+    let spacing: CGFloat
+
+    private func columnProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width.map { max(0, $0 - avatarWidth - spacing) }, height: nil)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let avatar = subviews[0].sizeThatFits(.init(width: avatarWidth, height: nil))
+        let column = subviews[1].sizeThatFits(columnProposal(proposal))
+        return CGSize(width: avatarWidth + spacing + column.width, height: max(avatar.height, column.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: .init(width: avatarWidth, height: nil))
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + avatarWidth + spacing, y: bounds.minY),
+            proposal: columnProposal(.init(width: bounds.width, height: nil))
+        )
+    }
+}
+
 struct MessageBubble: View {
     @Environment(AppState.self) private var appState
     let message: MessageInfo
@@ -430,7 +486,7 @@ struct MessageBubble: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: Layout.avatarGutter) {
+        AvatarRowLayout(avatarWidth: AvatarSize.message, spacing: Layout.avatarGutter) {
             if isGrouped {
                 // Show timestamp on hover in the avatar column
                 if isHovered && !isEditing {
@@ -547,12 +603,6 @@ struct MessageBubble: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        // An image would load again, and show its placeholder meanwhile.
-        .preference(
-            key: RowInUseKey.self,
-            value: isEditing || showReactionPicker || showDeleteConfirm || showReport || showReportSent
-                || message.messageType == "image"
-        )
         .alert("Delete Message", isPresented: $showDeleteConfirm) {
             Button("Delete", role: .destructive) { onDelete() }
             Button("Cancel", role: .cancel) {}
@@ -695,7 +745,7 @@ struct MessageBubble: View {
 
 // MARK: - Date Separator
 
-struct DateSeparator: View {
+private struct DateSeparator: View {
     let timestamp: UInt64
 
     var body: some View {
@@ -808,6 +858,15 @@ private struct ReactionPicker: View {
             }
         }
         .padding(8)
+    }
+}
+
+// MARK: - Helpers
+
+extension RoomDetailView {
+    static func calendarDay(_ timestampMs: UInt64) -> DateComponents {
+        let date = Date(timeIntervalSince1970: Double(timestampMs) / 1000.0)
+        return Calendar.current.dateComponents([.year, .month, .day], from: date)
     }
 }
 

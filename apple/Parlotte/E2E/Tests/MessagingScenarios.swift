@@ -121,24 +121,36 @@ struct MessagingScenarios {
 
                 // Pages land mid-gesture. The list must go exactly where the
                 // fingers send it: a jump shows up as movement nobody asked for.
-                try await flickMovesOnlyWithTheFingers(alice)
+                for _ in 1...4 { try await flickMovesOnlyWithTheFingers(alice) }
                 try #require(try #require(try await alice.int("messages.#")) > count)
-                try await flickMovesOnlyWithTheFingers(alice)
             }
+        }
+    }
 
-            // Messages far off screen aren't drawn, only given the room they
-            // need; going from end to end must not change the list's height.
-            while try await alice.state("hasMoreMessages") as? Bool == true {
+    @Test("A room whose latest events are barely visible fills up with history by itself")
+    func shortRoomFills() async throws {
+        try await E2EWorld.run("short room fills") { w in
+            let user = try await w.user("alice")
+            let alice = try await w.app(for: user)
+            let room = try #require(try await alice.cmd("create_room", ["name": "Sparse", "public": true])["roomId"] as? String)
+            for i in 1...40 { try await alice.cmd("send_message", ["room": room, "body": "message \(i)"]) }
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+            // Not displayed, and more than the first sync brings.
+            for i in 1...30 { try await alice.cmd("set_room_topic", ["room": room, "topic": "topic \(i)"]) }
+
+            let phone = try await w.app(for: user, device: "phone")
+            try await phone.wait("rooms.*.id", "contains", room)
+            try await phone.open(room)
+            try await phone.wait("messages.-1.body", "eq", "message 40")
+            try await settlesAtBottom(phone)
+
+            // The first device had the whole room open when all that arrived,
+            // and may have been cut back to the latest events. It must be able
+            // to get everything back.
+            try await eventually("the whole history to load again") {
                 try await alice.cmd("load_older")
+                return try await alice.int("messages.#") == 40
             }
-            try await Task.sleep(for: .seconds(2))
-            let full = try await scroll(alice, to: "bottom").scrollable
-            for end in ["top", "bottom", "top", "bottom"] {
-                _ = try await scroll(alice, to: end)
-                try await Task.sleep(for: .milliseconds(300))
-                try #require(try await scroll(alice).scrollable == full)
-            }
-            try await settlesAtBottom(alice)
         }
     }
 

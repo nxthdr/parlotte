@@ -708,6 +708,14 @@ public final class AppState {
     /// room we've since left.
     public func handleTimelineUpdate(roomId: String, messages newMessages: [MessageInfo]) {
         guard roomId == selectedRoomId else { return }
+        // When a sync skips events (many arrived at once, or the Mac slept),
+        // the SDK drops all but the newest messages from the open timeline.
+        // They can be loaded again, even if we had reached the room's start.
+        // (Item ids may be handed out anew then, so go by event.)
+        if let oldest = messages.first(where: { !$0.eventId.isEmpty }),
+           !newMessages.contains(where: { $0.eventId == oldest.eventId }) {
+            hasMoreMessages = true
+        }
         messages = newMessages
         // Acknowledge the newest message we can, when the room is focused.
         if isAppActiveProvider() {
@@ -718,21 +726,25 @@ public final class AppState {
     /// Load older history in the open room by paginating the timeline
     /// backwards. New items arrive through the snapshot; we only track whether
     /// the start of the room has been reached.
-    public func loadMoreMessages() async {
+    /// Returns whether a page was loaded.
+    @discardableResult
+    public func loadMoreMessages() async -> Bool {
         guard let client, let roomId = selectedRoomId,
-              hasMoreMessages, !isLoadingMoreMessages else { return }
+              hasMoreMessages, !isLoadingMoreMessages else { return false }
 
         isLoadingMoreMessages = true
+        defer { isLoadingMoreMessages = false }
         do {
             let reachedStart = try await client.paginateTimelineBack(roomId: roomId, numEvents: 50)
             // Only apply if we're still in the same room.
             if roomId == selectedRoomId {
                 hasMoreMessages = !reachedStart
             }
+            return true
         } catch {
             // Non-fatal
+            return false
         }
-        isLoadingMoreMessages = false
     }
 
     /// Send a file attachment. Shows an optimistic placeholder while the upload
