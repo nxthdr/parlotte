@@ -29,7 +29,7 @@ in the code, CLAUDE.md and git history.
 - [x] Rooms open on the last message; the reading position holds while history loads
 - [ ] No dropped frames when a page of history loads (30–90 ms today, was up to 140 ms)
 - [x] Edit, delete, reply, reactions, typing indicators
-- [x] Rich text rendering (sanitised HTML)
+- [x] Rich text rendering (sanitised HTML, native renderer)
 - [x] Images and files (send, display, download)
 - [ ] Voice messages
 - [ ] Threads

@@ -1,28 +1,19 @@
 import Foundation
 import SwiftUI
 
-/// Synchronous cache for the expensive HTML → AttributedString conversion that
-/// formatted Matrix message bodies require.
+/// Synchronous cache of formatted message bodies (HTML → AttributedString).
 ///
-/// **Why synchronous matters.** The conversion uses
-/// `NSAttributedString(data:options:)` with the HTML document type, which is
-/// slow enough that calling it on every SwiftUI body re-evaluation visibly lags
-/// scrolling in busy rooms. An earlier fix moved the work into `.onAppear`,
-/// populating an `@State` after the first render. That made each bubble render
-/// twice — first with the plain-text fallback (one height), then with the
-/// formatted version (potentially a different height). The reflow happened
-/// *after* `MessageScrollView`'s scroll-to-bottom fired, leaving the last
-/// message clipped below the visible area. Returning a non-nil value on the
-/// **first** call for valid HTML keeps the row's height stable across renders
-/// so the auto-scroll lands in the right place.
+/// **Why synchronous matters.** Rendering in `.onAppear` made each bubble
+/// render twice — first the plain-text fallback, then the formatted version,
+/// often at a different height — so rows moved after the list had settled.
+/// Returning a value on the **first** call keeps the row's height stable.
+/// That in turn means it runs on the main thread during layout and has to be
+/// fast: see `MessageHtmlRenderer`.
 ///
 /// **Sanitization.** The input is attacker-controlled (any Matrix sender can
-/// embed arbitrary HTML in `formatted_body`). `NSAttributedString`'s HTML
-/// parser happily issues network requests for `<img src>`, `<link href>`,
-/// `<iframe>`, `<style>@import`, etc. — which would leak the reader's IP
-/// and exact render timestamp to a malicious sender as soon as the message
-/// appears. We strip tags not on the Matrix-allowlist and neutralise hrefs
-/// with unsafe schemes before handing bytes to the renderer.
+/// embed arbitrary HTML in `formatted_body`). We strip tags not on the
+/// Matrix-allowlist and neutralise hrefs with unsafe schemes first; the
+/// renderer itself never loads anything.
 public enum MessageRenderCache {
     private static let cache = NSCache<NSString, AttributedStringBox>()
 
@@ -38,16 +29,7 @@ public enum MessageRenderCache {
     }
 
     private static func build(from html: String) -> AttributedString? {
-        let safe = HtmlSanitizer.sanitize(html)
-        let wrapped = "<html><body style=\"font-family: -apple-system; font-size: 14px;\">\(safe)</body></html>"
-        guard let data = wrapped.data(using: .utf8),
-              let nsAttr = try? NSAttributedString(
-                  data: data,
-                  options: [.documentType: NSAttributedString.DocumentType.html,
-                            .characterEncoding: String.Encoding.utf8.rawValue],
-                  documentAttributes: nil
-              ) else { return nil }
-        return try? AttributedString(nsAttr, including: \.swiftUI)
+        MessageHtmlRenderer.render(HtmlSanitizer.sanitize(html))
     }
 
     private final class AttributedStringBox {
@@ -59,8 +41,8 @@ public enum MessageRenderCache {
 /// Minimal allowlist-based HTML sanitiser for Matrix `formatted_body` content.
 ///
 /// This is intentionally simple — we don't need a full parser because we only
-/// care about cutting out the tags that make `NSAttributedString`'s HTML
-/// parser do I/O (image/link/style/iframe fetches) or execute script. Anything
+/// care about cutting out the tags that would make an HTML engine do I/O
+/// (image/link/style/iframe fetches) or execute script. Anything
 /// unrecognised is dropped tag-only; the text between the tags survives.
 public enum HtmlSanitizer {
     /// Tags whose entire *content* is discarded along with the tag itself —
@@ -98,7 +80,7 @@ public enum HtmlSanitizer {
         //    "fetches URL" family (`iframe`, `object`, `embed`, `svg`) and
         //    the "executes code" family (`script`, `style`).
         var s = html
-        for tag in blockTags {
+        for tag in blockTags where html.range(of: tag, options: .caseInsensitive) != nil {
             // Non-greedy, DOTALL-like via `[\s\S]` (regex `.` doesn't match
             // newlines by default in Foundation).
             let pattern = "<\\s*\(tag)\\b[^>]*>[\\s\\S]*?<\\s*/\\s*\(tag)\\s*>"

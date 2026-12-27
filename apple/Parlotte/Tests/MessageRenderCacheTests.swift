@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import ParlotteLib
 
@@ -47,6 +48,77 @@ struct MessageRenderCacheTests {
         #expect(b != nil)
         #expect(String(a!.characters).contains("first"))
         #expect(String(b!.characters).contains("second"))
+    }
+}
+
+@Suite("MessageHtmlRenderer")
+struct MessageHtmlRendererTests {
+    private func render(_ html: String) -> AttributedString? {
+        MessageRenderCache.attributedString(for: html)
+    }
+
+    @Test("Block structure becomes plain-text layout", arguments: [
+        ("a<br>b", "a\nb"),
+        ("a<br/><br/>b", "a\n\nb"),
+        ("<p>one</p><p>two</p>", "one\n\ntwo"),
+        ("<p>one</p>\n<p>two</p>\n", "one\n\ntwo"),
+        ("<div>one</div><div>two</div>", "one\ntwo"),
+        ("intro<ul><li>a</li><li>b</li></ul>after", "intro\n\n• a\n• b\n\nafter"),
+        ("<ol>\n<li>a</li>\n<li>b</li>\n</ol>", "1. a\n2. b"),
+        ("<ul><li><p>a</p></li><li><p>b</p></li></ul>", "• a\n• b"),
+        ("<ul><li>a<ol><li>x</li></ol></li><li>b</li></ul>", "• a\n    1. x\n• b"),
+        ("<h1>Title</h1>text", "Title\n\ntext"),
+        ("<pre><code>\nlet a = 1\n  b\n</code></pre>", "let a = 1\n  b"),
+        ("<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>", "a\tb\n1\t2"),
+        ("a<hr>b", "a\n\n———\n\nb"),
+        ("  two \n  words <b> bold </b> end ", "two words bold end "),
+    ])
+    func blocks(html: String, expected: String) {
+        #expect(render(html).map { String($0.characters) } == expected)
+    }
+
+    @Test("Entities are decoded once, and never become markup", arguments: [
+        ("&lt;b&gt;x&lt;/b&gt; &amp; y", "<b>x</b> & y"),
+        ("&amp;lt;", "&lt;"),
+        ("&#39;&#x1F600;&nbsp;", "'😀\u{a0}"),
+        ("AT&T; a & b &unknown; &#xD800; &", "AT&T; a & b &unknown; &#xD800; &"),
+        ("1 < 2", "1 < 2"),
+    ])
+    func entities(html: String, expected: String) {
+        #expect(render(html).map { String($0.characters) } == expected)
+    }
+
+    @Test("Inline styles reach the text SwiftUI draws")
+    func styles() throws {
+        let out = try #require(render("<b>b<i>bi</i></b><code>c</code><u>u</u><del>d</del>p"))
+        let runs = out.runs.map { (String(out[$0.range].characters), $0) }
+        func run(_ text: String) throws -> AttributedString.Runs.Run {
+            try #require(runs.first { $0.0 == text }).1
+        }
+        #expect(try run("b").inlinePresentationIntent == .stronglyEmphasized)
+        #expect(try run("bi").inlinePresentationIntent == [.stronglyEmphasized, .emphasized])
+        #expect(try run("c").inlinePresentationIntent == .code)
+        #expect(try run("u").underlineStyle == .single)
+        #expect(try run("d").strikethroughStyle == .single)
+        #expect(try run("p").inlinePresentationIntent == nil)
+    }
+
+    @Test("Only vetted links are clickable")
+    func links() throws {
+        let safe = try #require(render(#"<a href="https://x.org/?a=1&amp;b=2">go</a>"#))
+        #expect(safe.runs.first?.link?.absoluteString == "https://x.org/?a=1&b=2")
+        for bad in [#"<a href="javascript:alert(1)">go</a>"#, #"<a href="&#106;avascript:x">go</a>"#, "<a>go</a>"] {
+            let out = try #require(render(bad))
+            #expect(out.runs.allSatisfy { $0.link == nil })
+        }
+    }
+
+    @Test("Unbalanced or empty markup degrades gracefully")
+    func malformed() {
+        #expect(render("</b></ul></a>x<b>").map { String($0.characters) } == "x")
+        #expect(render("<li>x").map { String($0.characters) } == "• x")
+        #expect(render("<p></p>") == nil)
+        #expect(render("a <").map { String($0.characters) } == "a <")
     }
 }
 
