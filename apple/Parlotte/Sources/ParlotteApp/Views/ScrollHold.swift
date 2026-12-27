@@ -1,4 +1,5 @@
 import AppKit
+import ParlotteLib
 import SwiftUI
 
 /// Keeps what the user is reading still while the message list changes above
@@ -12,11 +13,17 @@ import SwiftUI
 /// scroll events simply continue from there.
 struct ScrollHold: NSViewRepresentable {
     let layout: MessageRowLayout
+    /// Whether the list follows new content while at the very bottom.
+    let followsBottom: Bool
 
     func makeNSView(context: Context) -> HoldView { HoldView() }
-    func updateNSView(_ view: HoldView, context: Context) { view.update(layout) }
+    func updateNSView(_ view: HoldView, context: Context) {
+        view.followsBottom = followsBottom
+        view.update(layout)
+    }
 
     final class HoldView: NSView {
+        var followsBottom = true
         private var pending = MessageRowLayout()
         /// The layout the current scroll offset belongs to.
         private var settled = MessageRowLayout()
@@ -54,13 +61,24 @@ struct ScrollHold: NSViewRepresentable {
             let old = settled
             settled = pending
             // At the very bottom `defaultScrollAnchor` follows new content.
-            guard clip.bounds.maxY < old.height - 1,
+            guard !followsBottom || clip.bounds.maxY < old.height - 1,
                   let shift = pending.shift(from: old, readingAt: clip.bounds.minY), shift != 0 else { return }
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, clip.bounds.minY + shift)))
             scroll.reflectScrolledClipView(clip)
         }
+
+        /// The messages entirely in view.
+        var itemIdsOnScreen: [String] {
+            guard let clip = enclosingScrollView?.contentView.bounds else { return [] }
+            let bottoms = settled.rows.dropFirst().map(\.top) + [settled.height]
+            return zip(settled.rows, bottoms).filter { $0.top >= clip.minY - 1 && $1 <= clip.maxY + 8 }.map(\.0.id)
+        }
     }
 }
+
+#if DEBUG
+extension ScrollHold.HoldView: DebugMessageRows {}
+#endif
 
 /// Where each message sits in the list's content, top to bottom.
 struct MessageRowLayout: Equatable {
@@ -108,11 +126,11 @@ extension View {
     }
 
     /// Apply to the scroll view's whole content; see `ScrollHold`.
-    func holdsScrollPosition() -> some View {
+    func holdsScrollPosition(followsBottom: Bool) -> some View {
         coordinateSpace(name: listSpace)
             .backgroundPreferenceValue(MessageRowsKey.self) { rows in
                 GeometryReader { geometry in
-                    ScrollHold(layout: .init(rows: rows, height: geometry.size.height))
+                    ScrollHold(layout: .init(rows: rows, height: geometry.size.height), followsBottom: followsBottom)
                 }
             }
     }

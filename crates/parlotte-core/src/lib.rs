@@ -18,8 +18,8 @@ pub use client::ParlotteClient;
 pub use devices::{DeviceInfo, SignOutAuth, SignOutOutcome};
 pub use error::ParlotteError;
 pub use message::{
-    LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData, ReactionInfo,
-    SessionInfo, SsoProvider, UserProfile,
+    EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData,
+    ReactionInfo, SessionInfo, SsoProvider, UserProfile,
 };
 pub use notifications::RoomNotificationMode;
 pub use recovery::RecoveryState;

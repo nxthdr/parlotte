@@ -42,6 +42,10 @@ enum DebugJSON {
             "messages": s.messages.map { message($0, hidden: hidden.contains($0.sender)) },
             "hasMoreMessages": s.hasMoreMessages,
             "isLoadingMoreMessages": s.isLoadingMoreMessages,
+            // After jump_to: an older part of the room is shown.
+            "isShowingHistory": s.isShowingHistory,
+            "hasNewerMessages": s.hasNewerMessages,
+            "highlightedEventId": opt(s.highlightedEventId),
             "typingUsers": s.typingUsers,
             "currentRoomTypingUsers": s.currentRoomTypingUsers,
             "ignoredUsers": hidden.sorted(),

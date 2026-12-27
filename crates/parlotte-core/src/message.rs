@@ -52,6 +52,13 @@ pub struct MessageInfo {
     pub reactions: Vec<ReactionInfo>,
 }
 
+/// The event found closest to a point in time.
+#[derive(Debug, Clone)]
+pub struct EventAtTime {
+    pub event_id: String,
+    pub timestamp_ms: u64,
+}
+
 /// A batch of messages with a pagination token for loading more.
 #[derive(Debug, Clone)]
 pub struct MessageBatch {

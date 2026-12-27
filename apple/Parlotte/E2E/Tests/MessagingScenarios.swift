@@ -189,6 +189,70 @@ struct MessagingScenarios {
         }
     }
 
+    @Test("Jumping to an old message or a date shows it, and the way back leads to the latest")
+    func jump() async throws {
+        try await E2EWorld.run("jump") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Archive", owner: alice, member: bob)
+            let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
+            var fifth = ""
+            for i in 1...160 {
+                try await alice.cmd("send_message", ["room": room, "body": i % 4 == 0 ? "\(i) \(long)" : "message \(i)"])
+                guard i == 5 else { continue }
+                try await bob.wait("messages.-1.body", "eq", "message 5")
+                fifth = try #require(try await bob.string("messages.-1.eventId"))
+            }
+            // Alice's reply arrives last, about something far up.
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+            try await alice.cmd("jump_to", ["event": fifth])
+            try await alice.cmd("reply", ["event": fifth, "body": "remember this?"])
+            try await alice.wait("messages.-1.body", "eq", "remember this?")
+            try await alice.wait("isShowingHistory", "eq", false)
+            try await bob.wait("messages.-1.body", "eq", "remember this?", timeout: 30)
+
+            // Relaunched, bob has only the latest messages at hand.
+            try await bob.restart()
+            try await bob.wait("rooms.*.id", "contains", room)
+            try await bob.open(room)
+            try await bob.wait("messages.-1.repliedToEventId", "eq", fifth)
+            try #require(!(try await bob.strings("messages.*.eventId").contains(fifth)))
+
+            try await bob.cmd("jump_to", ["event": fifth])
+            try await bob.wait("isShowingHistory", "eq", true)
+            try await bob.wait("messages.*.eventId", "contains", fifth)
+            try await staysOnScreen(fifth, in: bob)
+
+            // From there everything newer loads too, ending at the latest.
+            try await eventually("the newer messages to load") {
+                try await scroll(bob, to: "bottom")
+                return try await bob.string("messages.-1.body") == "remember this?"
+            }
+            try await bob.wait("isShowingHistory", "eq", false)
+            try await settlesAtBottom(bob)
+
+            // The first message of the day; then a new message brings bob back.
+            try await bob.cmd("jump_to", ["date": E2EWorld.today()])
+            try await bob.wait("messages.*.body", "contains", "message 1")
+            let first = try #require(try await bob.strings("messages.*.eventId").first)
+            try await staysOnScreen(first, in: bob)
+            try await bob.cmd("send_message", ["body": "found it"])
+            try await alice.wait("messages.-1.body", "eq", "found it")
+            try await bob.wait("messages.-1.body", "eq", "found it")
+            try await settlesAtBottom(bob)
+        }
+    }
+
+    /// In view, and still there once the rows around it are laid out and more
+    /// history has loaded.
+    private func staysOnScreen(_ event: String, in app: E2EApp) async throws {
+        for _ in 1...2 {
+            try await eventually("the message to be in view") {
+                (try await app.cmd("on_screen")["events"] as? [String])?.contains(event) ?? false
+            }
+            try await Task.sleep(for: .milliseconds(800))
+        }
+    }
+
     private func flickMovesOnlyWithTheFingers(_ app: E2EApp) async throws {
         let samples = try #require(try await app.cmd("flick")["samples"] as? [[String: Int]])
         let start = try #require(samples.first?["fromBottom"])
@@ -202,6 +266,7 @@ struct MessagingScenarios {
         try #require(abs(try #require(end["sent"]) - (try #require(end["fromBottom"]) - start)) <= 2)
     }
 
+    @discardableResult
     private func scroll(_ app: E2EApp, to: String? = nil) async throws -> (fromBottom: Int, scrollable: Int) {
         let r = try await app.cmd("scroll", to.map { ["to": $0] } ?? [:])
         return (try #require(r["fromBottom"] as? Int), try #require(r["scrollable"] as? Int))

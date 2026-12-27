@@ -37,6 +37,12 @@ extension E2EApp {
 }
 
 extension E2EWorld {
+    /// Today's date as `jump_to` takes it.
+    public static func today() -> String {
+        let day = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: Date())
+        return String(format: "%04d-%02d-%02d", day.year!, day.month!, day.day!)
+    }
+
     /// Register alice + bob and launch both logged-in instances concurrently.
     public func pair() async throws -> (alice: E2EApp, bob: E2EApp) {
         async let a = user("alice")

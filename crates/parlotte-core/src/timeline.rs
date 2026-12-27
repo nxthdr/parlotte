@@ -14,7 +14,7 @@
 //! timeline so they produce local echoes that flow back through the snapshot.
 
 use crate::stack::BlockOnLargeStack;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{pin_mut, StreamExt};
@@ -22,12 +22,12 @@ use matrix_sdk::ruma::events::room::message::{
     RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, Mentions};
-use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId, UserId};
-use matrix_sdk::Client;
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId};
+use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
-    EventSendState, MsgLikeKind, ReactionStatus, RoomExt, Timeline, TimelineEventItemId,
-    TimelineItem, TimelineItemContent,
+    EventSendState, MsgLikeKind, ReactionStatus, RoomExt, Timeline, TimelineEventFocusThreadMode,
+    TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent,
 };
 
 use crate::client::{extract_body_and_formatted, extract_media_info, message_type_str};
@@ -36,6 +36,9 @@ use crate::message::{MessageInfo, ReactionInfo};
 
 /// Events to back-paginate when the SDK resets the open timeline to empty.
 const RESET_REFILL_EVENTS: u16 = 30;
+
+/// Events to load around a message that is jumped to.
+const FOCUS_CONTEXT_EVENTS: u16 = 50;
 
 /// Callback trait for timeline updates. `on_timeline_update` is invoked with a
 /// complete, ordered (oldest-first) snapshot of the room's renderable messages
@@ -57,12 +60,16 @@ struct TimelineGeneration {
 /// Manages the lifecycle of the active room's [`Timeline`].
 pub(crate) struct TimelineManager {
     current: Mutex<Option<TimelineGeneration>>,
+    /// Counts requests to open or close a timeline, so that a slow `start_at`
+    /// can tell that it was overtaken.
+    changes: AtomicU64,
 }
 
 impl TimelineManager {
     pub fn new() -> Self {
         Self {
             current: Mutex::new(None),
+            changes: AtomicU64::new(0),
         }
     }
 
@@ -95,86 +102,91 @@ impl TimelineManager {
         room_id: &str,
         listener: Arc<dyn TimelineListener>,
     ) -> Result<()> {
-        let owned_room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
-            message: format!("invalid room ID: {e}"),
-        })?;
+        let room_id = parse_room_id(room_id)?;
 
         // Tear down the previous generation first (awaits its aborted task so
         // the old Timeline — and the Client clone it holds — is released inside
         // the runtime).
         self.stop(runtime);
 
-        let (timeline, stop_flag, join) = runtime.block_on_large_stack(async {
-            let room = client
-                .get_room(&owned_room_id)
-                .ok_or_else(|| ParlotteError::Room {
-                    message: format!("room {owned_room_id} not found"),
+        // The live timeline paints whatever the (persistent, sync-fed) event
+        // cache already holds, so opening a room is instant. We deliberately do
+        // NOT trigger a network back-pagination here: this call runs
+        // synchronously when the room is selected, so a round-trip would block
+        // room-open (the cold-start lag). Older history loads on scroll via
+        // `paginate_back`, and live events stream in through the diff loop.
+        let generation = runtime.block_on_large_stack(async {
+            let timeline =
+                room(client, &room_id)?
+                    .timeline()
+                    .await
+                    .map_err(|e| ParlotteError::Room {
+                        message: format!("failed to build timeline: {e}"),
+                    })?;
+            Ok::<_, ParlotteError>(subscribe(room_id, timeline, listener, true).await)
+        })?;
+        *self.current.lock().unwrap() = Some(generation);
+        Ok(())
+    }
+
+    /// Replace the open room's timeline with one around `event_id`, which can
+    /// be anywhere in its history. It doesn't follow new messages: `start`
+    /// goes back to the live one. Until the event is loaded, and if that
+    /// fails, the current timeline stays.
+    pub fn start_at(
+        &self,
+        client: &Client,
+        runtime: &tokio::runtime::Runtime,
+        room_id: &str,
+        event_id: &str,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<()> {
+        let room_id = parse_room_id(room_id)?;
+        let target = parse_event_id(event_id)?;
+        // Also overtakes an earlier jump that is still loading.
+        let changes = self.changes.fetch_add(1, Ordering::SeqCst) + 1;
+
+        runtime.block_on_large_stack(async {
+            let timeline = room(client, &room_id)?
+                .timeline_builder()
+                .with_focus(TimelineFocus::Event {
+                    target,
+                    num_context_events: FOCUS_CONTEXT_EVENTS,
+                    thread_mode: TimelineEventFocusThreadMode::Automatic {
+                        hide_threaded_events: false,
+                    },
+                })
+                .build()
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to load the message: {e}"),
                 })?;
 
-            let timeline = Arc::new(room.timeline().await.map_err(|e| ParlotteError::Room {
-                message: format!("failed to build timeline: {e}"),
-            })?);
-
-            // Subscribe and emit whatever the (persistent, sync-fed) event cache
-            // already holds *immediately*, so opening a room paints instantly
-            // with cached messages. We deliberately do NOT trigger a network
-            // back-pagination here: this call runs synchronously when the room
-            // is selected, so a round-trip would block room-open (the cold-start
-            // lag). Older history loads on scroll via `paginate_back`, and live
-            // events stream in through the diff loop below.
-            let (initial, stream) = timeline.subscribe().await;
-            listener.on_timeline_update(snapshot(&initial));
-
-            let stop_flag = Arc::new(AtomicBool::new(false));
-            let loop_stop = stop_flag.clone();
-            let loop_listener = listener.clone();
-
-            let loop_timeline = timeline.clone();
-            let join = tokio::spawn(async move {
-                pin_mut!(stream);
-                let mut items: Vector<Arc<TimelineItem>> = initial;
-                while let Some(diffs) = stream.next().await {
-                    if loop_stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let was_reset = diffs
-                        .iter()
-                        .any(|d| matches!(d, VectorDiff::Clear | VectorDiff::Reset { .. }));
-                    for diff in diffs {
-                        diff.apply(&mut items);
-                    }
-                    if loop_stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let messages = snapshot(&items);
-                    let emptied = messages.is_empty();
-                    loop_listener.on_timeline_update(messages);
-                    // The SDK clears the event cache wholesale in some cases —
-                    // notably when the ignored-users list changes — leaving the
-                    // open room blank (even the user's own messages) until the
-                    // user scrolls. Refill it. Only after a reset that left
-                    // nothing to show, so a genuinely empty room can't loop:
-                    // its pagination reaches the start without another reset.
-                    if was_reset && emptied {
-                        if let Err(e) = loop_timeline.paginate_backwards(RESET_REFILL_EVENTS).await
-                        {
-                            tracing::warn!("refill after timeline reset failed: {e}");
-                        }
-                    }
+            let previous = {
+                let mut current = self.current.lock().unwrap();
+                // The user went elsewhere while it loaded.
+                if self.changes.load(Ordering::SeqCst) != changes {
+                    return Err(ParlotteError::Room {
+                        message: "another timeline was opened".to_owned(),
+                    });
                 }
-            });
-
-            Ok::<_, ParlotteError>((timeline, stop_flag, join))
-        })?;
-
-        *self.current.lock().unwrap() = Some(TimelineGeneration {
-            room_id: owned_room_id,
-            timeline,
-            stop_flag,
-            join,
-        });
-
-        Ok(())
+                current.take()
+            };
+            if let Some(previous) = previous {
+                previous.end().await;
+            }
+            let generation = subscribe(room_id, timeline, listener, false).await;
+            let mut current = self.current.lock().unwrap();
+            if self.changes.load(Ordering::SeqCst) == changes {
+                *current = Some(generation);
+                return Ok(());
+            }
+            drop(current);
+            generation.end().await;
+            Err(ParlotteError::Room {
+                message: "another timeline was opened".to_owned(),
+            })
+        })
     }
 
     /// Paginate backwards (load older history). New items arrive through the
@@ -186,15 +198,31 @@ impl TimelineManager {
         room_id: &str,
         num_events: u16,
     ) -> Result<bool> {
-        let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
-            message: format!("invalid room ID: {e}"),
-        })?;
-        let Some(timeline) = self.timeline_for(&room_id) else {
-            return Ok(true);
-        };
+        let room_id = parse_room_id(room_id)?;
+        let timeline = self.require_timeline(&room_id)?;
         runtime.block_on_large_stack(async {
             timeline
                 .paginate_backwards(num_events)
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to paginate: {e}"),
+                })
+        })
+    }
+
+    /// Load newer messages into a timeline opened by `start_at`. Returns
+    /// `true` once there are none left; always, for a live timeline.
+    pub fn paginate_forward(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        room_id: &str,
+        num_events: u16,
+    ) -> Result<bool> {
+        let room_id = parse_room_id(room_id)?;
+        let timeline = self.require_timeline(&room_id)?;
+        runtime.block_on_large_stack(async {
+            timeline
+                .paginate_forwards(num_events)
                 .await
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to paginate: {e}"),
@@ -210,9 +238,7 @@ impl TimelineManager {
         body: &str,
         mentions: &[String],
     ) -> Result<()> {
-        let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
-            message: format!("invalid room ID: {e}"),
-        })?;
+        let room_id = parse_room_id(room_id)?;
         let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id)?;
         let content = RoomMessageEventContent::text_plain(body).add_mentions(mentions);
@@ -237,12 +263,8 @@ impl TimelineManager {
         body: &str,
         mentions: &[String],
     ) -> Result<()> {
-        let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
-            message: format!("invalid room ID: {e}"),
-        })?;
-        let event_id = EventId::parse(in_reply_to).map_err(|e| ParlotteError::Room {
-            message: format!("invalid event ID: {e}"),
-        })?;
+        let room_id = parse_room_id(room_id)?;
+        let event_id = parse_event_id(in_reply_to)?;
         let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id)?;
         let content =
@@ -268,12 +290,8 @@ impl TimelineManager {
         target_event_id: &str,
         key: &str,
     ) -> Result<()> {
-        let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
-            message: format!("invalid room ID: {e}"),
-        })?;
-        let event_id = EventId::parse(target_event_id).map_err(|e| ParlotteError::Room {
-            message: format!("invalid event ID: {e}"),
-        })?;
+        let room_id = parse_room_id(room_id)?;
+        let event_id = parse_event_id(target_event_id)?;
         let timeline = self.require_timeline(&room_id)?;
         let item_id = TimelineEventItemId::EventId(event_id);
         runtime.block_on_large_stack(async {
@@ -304,28 +322,102 @@ impl TimelineManager {
     /// stop, aborts it, and awaits it so the Timeline's Client clone is freed
     /// inside the runtime.
     pub fn stop(&self, runtime: &tokio::runtime::Runtime) {
-        let generation = { self.current.lock().unwrap().take() };
-        if let Some(generation) = generation {
-            generation.stop_flag.store(true, Ordering::SeqCst);
-            generation.join.abort();
-            runtime.block_on_large_stack(async {
-                let _ = generation.join.await;
-            });
-        }
+        runtime.block_on_large_stack(self.drain());
     }
 
     /// Async teardown used from `ParlotteClient::Drop`: awaits the aborted task
     /// so every clone of the room's `Client` (held by the Timeline) is released
     /// inside the runtime, before the SQLite pool is torn down.
     pub async fn drain(&self) {
-        let generation = { self.current.lock().unwrap().take() };
+        let generation = {
+            let mut current = self.current.lock().unwrap();
+            self.changes.fetch_add(1, Ordering::SeqCst);
+            current.take()
+        };
         if let Some(generation) = generation {
-            generation.stop_flag.store(true, Ordering::SeqCst);
-            generation.join.abort();
-            let _ = generation.join.await;
-            // Drop the Timeline (last strong ref here) inside the runtime.
-            drop(generation.timeline);
+            generation.end().await;
         }
+    }
+}
+
+impl TimelineGeneration {
+    /// Stop the task and drop the Timeline, inside the runtime.
+    async fn end(self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        self.join.abort();
+        let _ = self.join.await;
+    }
+}
+
+fn parse_room_id(id: &str) -> Result<OwnedRoomId> {
+    RoomId::parse(id).map_err(|e| ParlotteError::Room {
+        message: format!("invalid room ID: {e}"),
+    })
+}
+
+fn parse_event_id(id: &str) -> Result<OwnedEventId> {
+    EventId::parse(id).map_err(|e| ParlotteError::Room {
+        message: format!("invalid event ID: {e}"),
+    })
+}
+
+fn room(client: &Client, room_id: &RoomId) -> Result<Room> {
+    client.get_room(room_id).ok_or_else(|| ParlotteError::Room {
+        message: format!("room {room_id} not found"),
+    })
+}
+
+/// Hand `listener` the timeline's messages, now and after every change.
+async fn subscribe(
+    room_id: OwnedRoomId,
+    timeline: Timeline,
+    listener: Arc<dyn TimelineListener>,
+    is_live: bool,
+) -> TimelineGeneration {
+    let timeline = Arc::new(timeline);
+    let (mut items, stream) = timeline.subscribe().await;
+    listener.on_timeline_update(snapshot(&items));
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let loop_stop = stop_flag.clone();
+    let loop_timeline = timeline.clone();
+    let join = tokio::spawn(async move {
+        pin_mut!(stream);
+        while let Some(diffs) = stream.next().await {
+            if loop_stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let was_reset = diffs
+                .iter()
+                .any(|d| matches!(d, VectorDiff::Clear | VectorDiff::Reset { .. }));
+            for diff in diffs {
+                diff.apply(&mut items);
+            }
+            if loop_stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let messages = snapshot(&items);
+            let emptied = messages.is_empty();
+            listener.on_timeline_update(messages);
+            // The SDK clears the event cache wholesale in some cases —
+            // notably when the ignored-users list changes — leaving the
+            // open room blank (even the user's own messages) until the
+            // user scrolls. Refill it. Only after a reset that left
+            // nothing to show, so a genuinely empty room can't loop:
+            // its pagination reaches the start without another reset.
+            if is_live && was_reset && emptied {
+                if let Err(e) = loop_timeline.paginate_backwards(RESET_REFILL_EVENTS).await {
+                    tracing::warn!("refill after timeline reset failed: {e}");
+                }
+            }
+        }
+    });
+
+    TimelineGeneration {
+        room_id,
+        timeline,
+        stop_flag,
+        join,
     }
 }
 

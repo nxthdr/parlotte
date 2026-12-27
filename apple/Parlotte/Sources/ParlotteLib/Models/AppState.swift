@@ -161,6 +161,12 @@ public final class AppState {
             // view state so a stale snapshot can never paint the new room.
             client?.stopTimeline()
             messages = []
+            pendingTimeline = nil
+            isShowingHistory = false
+            hasNewerMessages = false
+            scrollTarget = nil
+            highlightedEventId = nil
+            jumpDate = nil
             composer = Composer()
             lastReceiptEventId = nil
             // A freshly-opened room may have older history to page in; the
@@ -174,7 +180,7 @@ public final class AppState {
                 }
                 // Subscribe to the room's matrix-sdk Timeline. Snapshots arrive
                 // via `handleTimelineUpdate`; the first one populates `messages`.
-                startTimeline(roomId: roomId)
+                timelineId = startTimeline(roomId: roomId)
                 roomRefreshTask = Task {
                     await refreshMemberProfiles()
                 }
@@ -206,9 +212,30 @@ public final class AppState {
     public var hasMoreMessages = false
     public var isLoadingMoreMessages = false
 
+    // Jumping to a message or date; see AppState+Jump.swift.
+
+    /// Identifies the timeline `messages` comes from. Item IDs are only unique
+    /// within one, so the message list is rebuilt when this changes.
+    public internal(set) var timelineId = 0
+    /// A timeline whose first snapshot hasn't arrived; it then takes over.
+    var pendingTimeline: PendingTimeline?
+    /// Whether the list shows an older part of the room, around a message that
+    /// was jumped to, rather than its latest messages.
+    public internal(set) var isShowingHistory = false
+    /// While showing history: whether there is more before the latest message.
+    public internal(set) var hasNewerMessages = false
+    var isLoadingNewerMessages = false
+    /// What the list should scroll to, once.
+    public internal(set) var scrollTarget: JumpTarget?
+    /// The message to point out, for a moment, after jumping to it.
+    public internal(set) var highlightedEventId: String?
+    /// The date the "Jump to Date" sheet suggests; nil when it's closed.
+    public var jumpDate: Date?
+
     /// Event ID of the message we last sent a read receipt for, so a stream of
     /// timeline snapshots doesn't fire a receipt on every redraw.
     private var lastReceiptEventId: String?
+    private var lastTimelineId = 0
 
     /// Member profiles for the selected room: userId -> (displayName, avatarUrl).
     /// Populated automatically when a room is selected.
@@ -747,23 +774,42 @@ public final class AppState {
     /// Subscribe to the matrix-sdk Timeline for `roomId`. The listener captures
     /// the room it was started for, so a snapshot that arrives after the user
     /// has navigated away is discarded in `handleTimelineUpdate`.
-    private func startTimeline(roomId: String) {
-        guard let client else { return }
-        let handler = TimelineUpdateHandler(appState: self, roomId: roomId)
+    /// Returns the new timeline's ID.
+    @discardableResult
+    func startTimeline(roomId: String) -> Int {
+        let handler = makeTimelineHandler(roomId: roomId)
+        guard let client else { return handler.timelineId }
         do {
             try client.startTimeline(roomId: roomId, listener: handler)
         } catch {
             // Non-fatal: the room will simply show no messages until retried.
         }
+        return handler.timelineId
+    }
+
+    func makeTimelineHandler(roomId: String) -> TimelineUpdateHandler {
+        lastTimelineId += 1
+        return TimelineUpdateHandler(appState: self, roomId: roomId, timelineId: lastTimelineId)
     }
 
     /// Apply a full message snapshot delivered by the timeline. This is the
     /// single entry point for message state: the timeline has already merged
     /// local echoes, edits, redactions, reactions and decryption retries, so we
     /// just replace the array. `roomId` guards against a late snapshot from a
-    /// room we've since left.
-    public func handleTimelineUpdate(roomId: String, messages newMessages: [MessageInfo]) {
+    /// room we've since left, and `timelineId` against one from a timeline of
+    /// this room that has been replaced.
+    public func handleTimelineUpdate(roomId: String, timelineId: Int? = nil, messages newMessages: [MessageInfo]) {
         guard roomId == selectedRoomId else { return }
+        if let timelineId {
+            if let pending = pendingTimeline, pending.id == timelineId {
+                show(pending, messages: newMessages)
+                return
+            }
+            guard timelineId == self.timelineId else { return }
+        }
+        // The SDK empties its cache at times, such as when someone is ignored.
+        // It only fills the latest messages back in.
+        if isShowingHistory, newMessages.isEmpty, !messages.isEmpty { return returnToLatest() }
         // When a sync skips events (many arrived at once, or the Mac slept),
         // the SDK drops all but the newest messages from the open timeline.
         // They can be loaded again, even if we had reached the room's start.
@@ -773,10 +819,13 @@ public final class AppState {
             hasMoreMessages = true
         }
         messages = newMessages
-        // Acknowledge the newest message we can, when the room is focused.
-        if isAppActiveProvider() {
-            Task { await sendReadReceiptForLatestMessage() }
-        }
+        acknowledgeLatestMessage()
+    }
+
+    /// Acknowledge the newest message we can, when the room is focused.
+    func acknowledgeLatestMessage() {
+        guard isAppActiveProvider(), !isShowingHistory else { return }
+        Task { await sendReadReceiptForLatestMessage() }
     }
 
     /// Load older history in the open room by paginating the timeline
@@ -790,10 +839,11 @@ public final class AppState {
 
         isLoadingMoreMessages = true
         defer { isLoadingMoreMessages = false }
+        let timelineId = self.timelineId
         do {
             let reachedStart = try await client.paginateTimelineBack(roomId: roomId, numEvents: 50)
-            // Only apply if we're still in the same room.
-            if roomId == selectedRoomId {
+            // Only apply if we're still in the same place.
+            if roomId == selectedRoomId, timelineId == self.timelineId {
                 hasMoreMessages = !reachedStart
             }
             return true
@@ -817,6 +867,7 @@ public final class AppState {
             return
         }
 
+        returnToLatest()
         let filename = fileURL.lastPathComponent
         let mimeType = Self.detectMimeType(for: fileURL)
         let isImage = mimeType.hasPrefix("image/")
@@ -874,6 +925,7 @@ public final class AppState {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        returnToLatest()
 
         // The timeline produces a local echo immediately and a fresh snapshot
         // follows, so we don't manage an optimistic placeholder ourselves.
@@ -958,6 +1010,7 @@ public final class AppState {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        returnToLatest()
 
         do {
             try await client.timelineSendReply(roomId: roomId, inReplyTo: eventId, body: trimmed, mentions: mentions)
@@ -1552,8 +1605,8 @@ public final class AppState {
         }
     }
 
-    fileprivate func sendReadReceiptForLatestMessage() async {
-        guard let roomId = selectedRoomId else { return }
+    func sendReadReceiptForLatestMessage() async {
+        guard let roomId = selectedRoomId, !isShowingHistory else { return }
         await sendReadReceipt(roomId: roomId)
     }
 
@@ -1988,21 +2041,23 @@ private final class SyncUpdateHandler: ParlotteSyncListener, @unchecked Sendable
 /// Bridge from the matrix-sdk Timeline diff stream to the main actor. Carries
 /// the room it was created for so a snapshot that lands after the user switches
 /// rooms is discarded by `handleTimelineUpdate`.
-private final class TimelineUpdateHandler: ParlotteTimelineListener, @unchecked Sendable {
+final class TimelineUpdateHandler: ParlotteTimelineListener, @unchecked Sendable {
     private weak var appState: AppState?
     private let roomId: String
+    let timelineId: Int
 
-    init(appState: AppState, roomId: String) {
+    init(appState: AppState, roomId: String, timelineId: Int) {
         self.appState = appState
         self.roomId = roomId
+        self.timelineId = timelineId
     }
 
     func onTimelineUpdate(messages: [MessageInfo]) {
         // Still on the SDK's thread: have formatted bodies ready, so the main
         // thread doesn't convert a whole page of them while laying it out.
         for message in messages { _ = MessageRenderCache.attributedString(for: message.formattedBody) }
-        Task { @MainActor [weak appState, roomId] in
-            appState?.handleTimelineUpdate(roomId: roomId, messages: messages)
+        Task { @MainActor [weak appState, roomId, timelineId] in
+            appState?.handleTimelineUpdate(roomId: roomId, timelineId: timelineId, messages: messages)
         }
     }
 }

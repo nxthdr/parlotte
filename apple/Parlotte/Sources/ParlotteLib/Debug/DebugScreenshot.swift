@@ -1,6 +1,12 @@
 #if DEBUG
 import AppKit
 
+/// Implemented by the message list, which knows where its rows are.
+@MainActor
+public protocol DebugMessageRows {
+    var itemIdsOnScreen: [String] { get }
+}
+
 /// In-process window capture for the debug IPC (`GET /screenshot`).
 ///
 /// Renders the app's own view hierarchy via `cacheDisplay(in:to:)` instead of
@@ -90,6 +96,15 @@ enum DebugScreenshot {
         }
         guard let content = window?.contentView else { return nil }
         return scrollViews(in: content).max { $0.frame.width < $1.frame.width }
+    }
+
+    static func messageRows() -> (any DebugMessageRows)? {
+        func find(in view: NSView) -> (any DebugMessageRows)? {
+            if let rows = view as? any DebugMessageRows { return rows }
+            for subview in view.subviews { if let rows = find(in: subview) { return rows } }
+            return nil
+        }
+        return messageScrollView().flatMap(find)
     }
 
     private static func render(_ view: NSView, scale: CGFloat) -> NSBitmapImageRep? {

@@ -227,6 +227,36 @@ enum DebugCommands {
             await s.loadMoreMessages()
             return ["hasMoreMessages": s.hasMoreMessages, "messages": s.messages.count]
         },
+        "load_newer": Command(args: "", help: "After a jump: load the messages after the ones shown") { _, s in
+            await s.loadNewerMessages()
+            return ["hasNewerMessages": s.hasNewerMessages, "messages": s.messages.count]
+        },
+        "jump_to": Command(args: "event=$id|date=YYYY-MM-DD|latest=true [room]", help: "Bring a message, the first one of a day, or the latest ones into view") { a, s in
+            try await selectIfGiven(a, s)
+            if a.bool("latest") {
+                s.returnToLatest()
+                return [:]
+            }
+            if let day = a.optString("date") {
+                guard let date = try? Date(day, strategy: .iso8601.year().month().day()) else {
+                    throw DebugError.badRequest("date must be YYYY-MM-DD")
+                }
+                // Parsed as UTC; the user picks a local day.
+                return ["found": await s.jumpToDate(date.addingTimeInterval(-Double(TimeZone.current.secondsFromGMT(for: date))))]
+            }
+            return ["found": try await s.jumpToMessage(eventId: a.string("event"))]
+        },
+        "pick_date": Command(args: "[close=false]", help: "Open (or close) the Jump to Date sheet") { a, s in
+            s.jumpDate = a.bool("close") ? nil : Date()
+            return [:]
+        },
+        "on_screen": Command(args: "", help: "Event IDs of the messages in view, top to bottom") { _, s in
+            guard let ids = DebugScreenshot.messageRows()?.itemIdsOnScreen else {
+                throw DebugError.failed("no message list on screen")
+            }
+            let events = Dictionary(s.messages.map { ($0.itemId, $0.eventId) }, uniquingKeysWith: { a, _ in a })
+            return ["events": ids.compactMap { events[$0] }]
+        },
         "scroll": Command(args: "[to=top|bottom] [sheet=false]", help: "Scroll the message list (or the open sheet) and report its position in points") { a, _ in
             let scrollView = a.bool("sheet")
                 ? DebugScreenshot.widestScrollView(in: DebugScreenshot.frontWindow()) : DebugScreenshot.messageScrollView()

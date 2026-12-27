@@ -408,6 +408,7 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     /// snapshots through `emitTimeline`.
     var timelineListener: ParlotteTimelineListener?
     var activeTimelineRoom: String?
+    var startTimelineCount = 0
     /// Snapshot delivered synchronously when `startTimeline` is called.
     var timelineInitialSnapshot: [MessageInfo] = []
     var paginateTimelineBackCalls: [(roomId: String, numEvents: UInt16)] = []
@@ -420,6 +421,7 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var timelineToggleReactionError: Error?
 
     func startTimeline(roomId: String, listener: ParlotteTimelineListener) throws {
+        startTimelineCount += 1
         activeTimelineRoom = roomId
         timelineListener = listener
         listener.onTimelineUpdate(messages: timelineInitialSnapshot)
@@ -445,6 +447,30 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         try errorFor(paginateTimelineBackError)
         paginateTimelineBackCalls.append((roomId, numEvents))
         return paginateReachedStart
+    }
+
+    var startTimelineAtCalls: [String] = []
+    var startTimelineAtError: Error?
+    /// Runs while `startTimelineAt` is loading.
+    var duringStartTimelineAt: (@MainActor () -> Void)?
+    func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws {
+        startTimelineAtCalls.append(eventId)
+        await duringStartTimelineAt?()
+        try errorFor(startTimelineAtError)
+        startTimelineCount += 1
+        activeTimelineRoom = roomId
+        timelineListener = listener
+        listener.onTimelineUpdate(messages: timelineInitialSnapshot)
+    }
+
+    var paginateReachedEnd = true
+    func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool { paginateReachedEnd }
+
+    var eventAtTimeCalls: [UInt64] = []
+    var eventAtTimeResult: EventAtTime?
+    func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime? {
+        eventAtTimeCalls.append(timestampMs)
+        return eventAtTimeResult
     }
 
     func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {

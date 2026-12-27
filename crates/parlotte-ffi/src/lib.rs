@@ -205,6 +205,12 @@ impl From<CoreMessageInfo> for MessageInfo {
 }
 
 #[derive(uniffi::Record)]
+pub struct EventAtTime {
+    pub event_id: String,
+    pub timestamp_ms: u64,
+}
+
+#[derive(uniffi::Record)]
 pub struct MessageBatch {
     pub messages: Vec<MessageInfo>,
     pub end_token: Option<String>,
@@ -960,6 +966,36 @@ impl ParlotteClientFFI {
         num_events: u16,
     ) -> Result<bool, ParlotteError> {
         Ok(self.inner.paginate_timeline_back(&room_id, num_events)?)
+    }
+
+    pub fn start_timeline_at(
+        &self,
+        room_id: String,
+        event_id: String,
+        listener: Box<dyn ParlotteTimelineListener>,
+    ) -> Result<(), ParlotteError> {
+        let bridge = Arc::new(TimelineListenerBridge { inner: listener });
+        Ok(self.inner.start_timeline_at(&room_id, &event_id, bridge)?)
+    }
+
+    pub fn paginate_timeline_forward(
+        &self,
+        room_id: String,
+        num_events: u16,
+    ) -> Result<bool, ParlotteError> {
+        Ok(self.inner.paginate_timeline_forward(&room_id, num_events)?)
+    }
+
+    pub fn event_at_time(
+        &self,
+        room_id: String,
+        timestamp_ms: u64,
+    ) -> Result<Option<EventAtTime>, ParlotteError> {
+        let found = self.inner.event_at_time(&room_id, timestamp_ms)?;
+        Ok(found.map(|e| EventAtTime {
+            event_id: e.event_id,
+            timestamp_ms: e.timestamp_ms,
+        }))
     }
 
     pub fn timeline_send_message(

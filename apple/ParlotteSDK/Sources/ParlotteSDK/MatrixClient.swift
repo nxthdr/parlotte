@@ -415,6 +415,27 @@ public actor MatrixClient {
         }.value
     }
 
+    public func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.startTimelineAt(roomId: roomId, eventId: eventId, listener: listener)
+        }.value
+    }
+
+    public func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.paginateTimelineForward(roomId: roomId, numEvents: numEvents)
+        }.value
+    }
+
+    public func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime? {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.eventAtTime(roomId: roomId, timestampMs: timestampMs)
+        }.value
+    }
+
     public func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
         let ffi = self.ffi
         try await runBlocking {

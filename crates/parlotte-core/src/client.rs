@@ -9,10 +9,13 @@ use matrix_sdk::encryption::{
     BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
 };
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UInt};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::{Client, SessionMeta, SessionTokens};
@@ -22,8 +25,8 @@ use std::sync::Arc;
 use crate::checkpoint;
 use crate::error::{ParlotteError, Result};
 use crate::message::{
-    LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData, ReactionInfo,
-    SessionInfo, SsoProvider, UserProfile,
+    EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData,
+    ReactionInfo, SessionInfo, SsoProvider, UserProfile,
 };
 use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
 use crate::recovery::RecoveryState;
@@ -1313,6 +1316,65 @@ impl ParlotteClient {
     pub fn paginate_timeline_back(&self, room_id: &str, num_events: u16) -> Result<bool> {
         self.timeline_manager
             .paginate_back(&self.runtime, room_id, num_events)
+    }
+
+    /// Show the open room around `event_id` instead of its latest messages.
+    /// `start_timeline` goes back to those.
+    pub fn start_timeline_at(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<()> {
+        self.ensure_event_cache()?;
+        self.timeline_manager
+            .start_at(self.client(), &self.runtime, room_id, event_id, listener)
+    }
+
+    /// Load newer messages after `start_timeline_at`. Returns `true` once the
+    /// latest message is loaded.
+    pub fn paginate_timeline_forward(&self, room_id: &str, num_events: u16) -> Result<bool> {
+        self.timeline_manager
+            .paginate_forward(&self.runtime, room_id, num_events)
+    }
+
+    /// The first event at or after a time, or the last one before it. `None`
+    /// if the server knows of neither.
+    pub fn event_at_time(&self, room_id: &str, timestamp_ms: u64) -> Result<Option<EventAtTime>> {
+        let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
+            message: format!("invalid room ID: {e}"),
+        })?;
+        let ts = UInt::try_from(timestamp_ms)
+            .map(MilliSecondsSinceUnixEpoch)
+            .map_err(|e| ParlotteError::Room {
+                message: format!("invalid time: {e}"),
+            })?;
+        self.runtime.block_on_large_stack(async {
+            if self.client().get_room(&room_id).is_none() {
+                return Err(ParlotteError::Room {
+                    message: format!("room {room_id} not found"),
+                });
+            }
+            for direction in [Direction::Forward, Direction::Backward] {
+                let request =
+                    get_event_by_timestamp::v1::Request::new(room_id.clone(), ts, direction);
+                match self.client().send(request).await {
+                    Ok(found) => {
+                        return Ok(Some(EventAtTime {
+                            event_id: found.event_id.to_string(),
+                            timestamp_ms: found.origin_server_ts.0.into(),
+                        }))
+                    }
+                    Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => {}
+                    Err(e) => {
+                        return Err(ParlotteError::Network {
+                            message: format!("failed to look up the date: {e}"),
+                        })
+                    }
+                }
+            }
+            Ok(None)
+        })
     }
 
     /// Send a plain-text message to the active room (local echo via timeline).
@@ -2861,6 +2923,11 @@ mod tests {
     const USER: &str = "@alice:example.com";
 
     /// Room-scoped methods, parameterised on the room ID.
+    struct IgnoreTimeline;
+    impl TimelineListener for IgnoreTimeline {
+        fn on_timeline_update(&self, _: Vec<MessageInfo>) {}
+    }
+
     fn room_ops() -> Vec<(&'static str, Op)> {
         vec![
             ("send_message", op(|c, r| c.send_message(r, "hi"))),
@@ -2874,6 +2941,11 @@ mod tests {
                 op(|c, r| c.set_room_notification_mode(r, RoomNotificationMode::Muted)),
             ),
             ("room_members", op(|c, r| c.room_members(r))),
+            ("event_at_time", op(|c, r| c.event_at_time(r, 0))),
+            (
+                "start_timeline_at",
+                op(|c, r| c.start_timeline_at(r, EVENT, Arc::new(IgnoreTimeline))),
+            ),
             (
                 "send_read_receipt",
                 op(|c, r| c.send_read_receipt(r, EVENT)),

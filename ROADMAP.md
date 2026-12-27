@@ -39,7 +39,7 @@ in the code, CLAUDE.md and git history.
 - [ ] Custom emoji and stickers
 - [x] Mention people with @ suggestions
 - [ ] Emoji autocomplete and slash commands
-- [ ] Jump to date / message
+- [x] Jump to date / message
 
 ## Calls
 - [ ] Voice and video calls (Element Call / MatrixRTC)

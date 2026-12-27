@@ -61,6 +61,9 @@ struct RoomDetailView: View {
 
                     // Overflow menu
                     Menu {
+                        Button { appState.jumpDate = Date() } label: {
+                            Label("Jump to Date…", systemImage: "calendar")
+                        }
                         Button { showSettings = true } label: {
                             Label("Room Settings", systemImage: "gearshape")
                         }
@@ -127,6 +130,9 @@ struct RoomDetailView: View {
             // indicator below.
             Color.clear
                 .overlay { messageList }
+                .overlay(alignment: .top) {
+                    if appState.isJumping { JumpingIndicator() }
+                }
                 .overlay(alignment: .bottomLeading) {
                     MentionSuggestions()
                         .padding(.horizontal, Spacing.md)
@@ -274,6 +280,13 @@ struct RoomDetailView: View {
                     .environment(appState)
             }
         }
+        .sheet(isPresented: Binding(
+            get: { appState.jumpDate != nil },
+            set: { if !$0 { appState.jumpDate = nil } }
+        )) {
+            JumpToDateView(date: appState.jumpDate ?? Date())
+                .environment(appState)
+        }
         .alert("Leave Room", isPresented: $showLeaveConfirm) {
             Button("Leave", role: .destructive) {
                 if let roomId = appState.selectedRoomId {
@@ -299,7 +312,14 @@ struct RoomDetailView: View {
         return MessageScrollView(
             lastItemId: visible.last?.itemId,
             lastItemIsOwn: visible.last.map { $0.sender == appState.loggedInUserId } ?? false,
-            loadOlder: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil
+            loadOlder: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil,
+            history: appState.isShowingHistory ? .init(
+                loadNewer: appState.hasNewerMessages ? { await appState.loadNewerMessages() } : nil,
+                returnToLatest: { appState.returnToLatest() }
+            ) : nil,
+            target: appState.scrollTarget.flatMap { target in
+                visible.first { $0.eventId == target.eventId }.map { .init(itemId: $0.itemId, request: target) }
+            }
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 // Constant height, and kept once everything is loaded: a change
@@ -335,12 +355,12 @@ struct RoomDetailView: View {
 
                 ForEach(Array(visible.enumerated()), id: \.element.itemId) { index, message in
                     if index == 0 {
-                        DateSeparator(timestamp: message.timestampMs)
+                        dateSeparator(message)
                     } else {
                         let prevDate = Self.calendarDay(visible[index - 1].timestampMs)
                         let thisDate = Self.calendarDay(message.timestampMs)
                         if prevDate != thisDate {
-                            DateSeparator(timestamp: message.timestampMs)
+                            dateSeparator(message)
                         }
                     }
 
@@ -406,6 +426,13 @@ struct RoomDetailView: View {
             // Keep the last message close to the typing line / composer; the
             // always-reserved typing row already provides separation below.
             .padding(.bottom, Spacing.xs)
+        }
+        .id(appState.timelineId)
+    }
+
+    private func dateSeparator(_ message: MessageInfo) -> some View {
+        DateSeparator(timestamp: message.timestampMs) {
+            appState.jumpDate = Date(timeIntervalSince1970: Double(message.timestampMs) / 1000)
         }
     }
 
@@ -602,24 +629,36 @@ struct MessageBubble: View {
                     }
                 }
 
-                if let replied = repliedMessage {
+                if message.repliedToEventId != nil {
                     HStack(spacing: Spacing.sm) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(AppColor.accent.opacity(0.6))
                             .frame(width: 3, height: 28)
 
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(replied.sender)
-                                .font(.caption2)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(AppColor.accent)
-                            Text(replied.body)
+                        if let replied = repliedMessage {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(replied.sender)
+                                    .font(.caption2)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(AppColor.accent)
+                                Text(replied.body)
+                                    .font(.caption2)
+                                    .foregroundStyle(AppColor.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            Text("In reply to an earlier message")
                                 .font(.caption2)
                                 .foregroundStyle(AppColor.textSecondary)
-                                .lineLimit(1)
                         }
                     }
                     .padding(.vertical, Spacing.xxs)
+                    .contentShape(Rectangle())
+                    .onTapGesture { jumpToRepliedMessage() }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { jumpToRepliedMessage() }
+                    .help("Go to this message")
                 }
 
                 if isEditing {
@@ -673,6 +712,7 @@ struct MessageBubble: View {
             RoundedRectangle(cornerRadius: Radius.sm)
                 .fill(isHovered ? AppColor.surfaceHover : .clear)
         )
+        .background(JumpHighlight(eventId: message.eventId))
         .overlay(alignment: .topTrailing) {
             if (isHovered || showReactionPicker) && !isEditing {
                 actionToolbar
@@ -705,6 +745,11 @@ struct MessageBubble: View {
         } message: {
             Text("Thanks. Your homeserver's administrators will review it.")
         }
+    }
+
+    private func jumpToRepliedMessage() {
+        guard let eventId = message.repliedToEventId else { return }
+        Task { await appState.jumpToMessage(eventId: eventId) }
     }
 
     private func report(andIgnore: Bool) {
@@ -828,14 +873,19 @@ struct MessageBubble: View {
 
 private struct DateSeparator: View {
     let timestamp: UInt64
+    let pickDate: () -> Void
 
     var body: some View {
         HStack(spacing: Spacing.md) {
             line
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(AppColor.textTertiary)
-                .layoutPriority(1)
+            Button(action: pickDate) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppColor.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Jump to a date")
+            .layoutPriority(1)
             line
         }
         .padding(.vertical, Spacing.md)
