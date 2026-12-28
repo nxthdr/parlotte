@@ -167,13 +167,17 @@ public final class AppState {
             guard thread?.id != oldValue?.id else { return }
             if let oldValue { threadDrafts[oldValue.rootEventId] = threadComposer.text.isEmpty ? nil : threadComposer }
             if voiceDraft?.place == .thread { cancelRecording() }
-            threadComposer = thread.flatMap { threadDrafts[$0.rootEventId] } ?? Composer()
+            threadComposer = thread.flatMap { threadDrafts[$0.rootEventId] } ?? emptyComposer()
+            threadComposer.customEmoji = customEmoji
+            threadComposer.isPickingImage = false
         }
     }
     /// Not part of the thread: its messages would be redrawn with each key.
     var threadComposer = Composer()
     /// What was left unsent in the room's other threads, by their first message.
     private var threadDrafts: [String: Composer] = [:]
+    var imagePacksByRoom: [String: [ImagePack]] = [:]
+    let remoteImageStore = RemoteImageStore()
     /// The voice message being recorded; see AppState+Voice.swift.
     public internal(set) var voiceDraft: VoiceDraft?
     var voiceRecorder: VoiceRecorder?
@@ -218,7 +222,7 @@ public final class AppState {
             lastThreadReceiptEventId = nil
             problem = nil
             isConfirmingLeave = false
-            composer = Composer()
+            composer = emptyComposer()
             lastReceiptEventId = nil
             // A freshly-opened room may have older history to page in; the
             // first back-pagination updates this from the timeline.
@@ -237,6 +241,7 @@ public final class AppState {
                     if selectedRoomId == roomId { await acknowledgeThreadReplies() }
                 }
                 refreshPins()
+                Task { await loadImagePacks() }
             }
         }
     }
@@ -714,6 +719,8 @@ public final class AppState {
         isProcessingVerification = false
         mediaCache.removeAllObjects()
         linkPreviewStore.removeAll()
+        remoteImageStore.removeAll()
+        imagePacksByRoom = [:]
         // The next account hasn't agreed to it.
         linkPreviewsEnabled = false
         previousUnreadCounts = [:]
@@ -740,7 +747,11 @@ public final class AppState {
 
     /// In-memory cache of downloaded media bytes keyed on mxc:// URI.
     /// Auto-evicts under memory pressure.
-    public let mediaCache = NSCache<NSString, NSData>()
+    public let mediaCache = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 200 << 20
+        return cache
+    }()
 
     /// Refresh the room list. Returns true if the selected room has new unread messages.
     @discardableResult
@@ -999,7 +1010,7 @@ public final class AppState {
         guard let client else { return nil }
         do {
             let data = try await client.downloadMedia(mxcUri: mxcUri)
-            mediaCache.setObject(data as NSData, forKey: key)
+            mediaCache.setObject(data as NSData, forKey: key, cost: data.count)
             return data
         } catch {
             return nil
@@ -1015,7 +1026,7 @@ public final class AppState {
     }
 
     public func sendMessage(
-        body: String, isEmote: Bool = false, mentions: [String] = [], inThread thread: String? = nil
+        body: String, isEmote: Bool = false, mentions: [String] = [], images: [PackImage] = [], inThread thread: String? = nil
     ) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1025,7 +1036,9 @@ public final class AppState {
         // The timeline produces a local echo immediately and a fresh snapshot
         // follows, so we don't manage an optimistic placeholder ourselves.
         do {
-            try await client.timelineSendMessage(roomId: roomId, thread: thread, body: trimmed, isEmote: isEmote, mentions: mentions)
+            try await client.timelineSendMessage(
+                roomId: roomId, thread: thread, body: trimmed, isEmote: isEmote, mentions: mentions, images: images
+            )
         } catch {
             errorMessage = error.displayMessage
         }
@@ -1105,7 +1118,8 @@ public final class AppState {
     }
 
     public func sendReply(
-        eventId: String, body: String, isEmote: Bool = false, mentions: [String] = [], inThread thread: String? = nil
+        eventId: String, body: String, isEmote: Bool = false, mentions: [String] = [], images: [PackImage] = [],
+        inThread thread: String? = nil
     ) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1113,7 +1127,10 @@ public final class AppState {
         if thread == nil { returnToLatest() }
 
         do {
-            try await client.timelineSendReply(roomId: roomId, thread: thread, inReplyTo: eventId, body: trimmed, isEmote: isEmote, mentions: mentions)
+            try await client.timelineSendReply(
+                roomId: roomId, thread: thread, inReplyTo: eventId, body: trimmed, isEmote: isEmote, mentions: mentions,
+                images: images
+            )
         } catch {
             errorMessage = error.displayMessage
         }
@@ -1141,7 +1158,9 @@ public final class AppState {
         // The edit round-trips and the timeline aggregates it into the original
         // item, surfacing as an updated snapshot.
         do {
-            try await client.editMessage(roomId: roomId, eventId: eventId, newBody: newBody)
+            let message = (messages + (thread?.loaded ?? [])).first { $0.eventId == eventId }
+            let images = customEmoji(in: newBody, editing: message)
+            try await client.editMessage(roomId: roomId, eventId: eventId, newBody: newBody, images: images)
         } catch {
             errorMessage = error.displayMessage
         }
@@ -1705,6 +1724,7 @@ public final class AppState {
         if selectedRoomId != nil {
             // Pick up member profile changes (e.g., other users updating avatars)
             await refreshMemberProfiles()
+            await loadImagePacks()
         }
     }
 

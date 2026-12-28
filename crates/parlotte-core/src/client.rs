@@ -9,6 +9,7 @@ use matrix_sdk::encryption::recovery::IdentityResetHandle;
 use matrix_sdk::encryption::{
     BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
 };
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
@@ -18,9 +19,13 @@ use matrix_sdk::ruma::events::room::message::{
     AddMentions, ReplyWithinThread, RoomMessageEventContent,
 };
 use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+use matrix_sdk::ruma::events::room::MediaSource;
+use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, RoomOrAliasId, UInt};
+use matrix_sdk::ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, RoomId, RoomOrAliasId, UInt,
+};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::{Client, Room, SessionMeta, SessionTokens};
@@ -30,6 +35,7 @@ use std::sync::Arc;
 
 use crate::checkpoint;
 use crate::error::{ParlotteError, Result};
+use crate::image_packs::{ImagePack, PackImage};
 use crate::message::{
     AudioInfo, EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo,
     OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, UserProfile,
@@ -40,7 +46,7 @@ use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, Use
 use crate::search::{SearchCoverage, SearchIndex, SearchResult};
 use crate::session::{SessionChangeEvent, SessionChangeListener};
 use crate::sync::{SyncListener, SyncManager};
-use crate::timeline::{parse_event_id, TimelineListener, TimelineManager};
+use crate::timeline::{message_content, parse_event_id, TimelineListener, TimelineManager};
 use crate::verification::{
     self, ActiveVerification, SharedActive, VerificationListener, VerificationRequestInfo,
     VerificationState,
@@ -945,6 +951,22 @@ impl ParlotteClient {
                 }
 
                 if let AnySyncTimelineEvent::MessageLike(
+                    matrix_sdk::ruma::events::AnySyncMessageLikeEvent::Sticker(
+                        matrix_sdk::ruma::events::SyncMessageLikeEvent::Original(original),
+                    ),
+                ) = &deserialized
+                {
+                    messages.push(MessageInfo {
+                        item_id: original.event_id.to_string(),
+                        event_id: original.event_id.to_string(),
+                        sender: original.sender.to_string(),
+                        timestamp_ms: original.origin_server_ts.0.into(),
+                        ..sticker_message(&original.content)
+                    });
+                    continue;
+                }
+
+                if let AnySyncTimelineEvent::MessageLike(
                     matrix_sdk::ruma::events::AnySyncMessageLikeEvent::RoomMessage(msg),
                 ) = deserialized
                 {
@@ -1023,11 +1045,15 @@ impl ParlotteClient {
     }
 
     /// Edit an existing message. Only the sender can edit their own messages.
-    pub fn edit_message(&self, room_id: &str, event_id: &str, new_body: &str) -> Result<()> {
+    pub fn edit_message(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        new_body: &str,
+        images: &[PackImage],
+    ) -> Result<()> {
         use matrix_sdk::room::edit::EditedContent;
-        use matrix_sdk::ruma::events::room::message::{
-            MessageType, RoomMessageEventContentWithoutRelation,
-        };
+        use matrix_sdk::ruma::events::room::message::MessageType;
         use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent};
         use matrix_sdk::ruma::EventId;
 
@@ -1055,11 +1081,7 @@ impl ParlotteClient {
                     AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(e)),
                 )) if matches!(e.content.msgtype, MessageType::Emote(_))
             );
-            let new_content = if is_emote {
-                RoomMessageEventContentWithoutRelation::emote_plain(new_body)
-            } else {
-                RoomMessageEventContentWithoutRelation::text_plain(new_body)
-            };
+            let new_content = message_content(new_body, is_emote, images);
             let edit_content = room
                 .make_edit_event(event_id, EditedContent::RoomMessage(new_content))
                 .await
@@ -1613,7 +1635,8 @@ impl ParlotteClient {
 
     /// Send a plain-text message to the active room (local echo via timeline),
     /// or to `thread`, which has to be open.
-    /// `mentions` are the user IDs to notify.
+    /// `mentions` are the user IDs to notify, `images` the custom emoji to
+    /// put in place of their ":name:".
     pub fn timeline_send_message(
         &self,
         room_id: &str,
@@ -1621,13 +1644,22 @@ impl ParlotteClient {
         body: &str,
         is_emote: bool,
         mentions: &[String],
+        images: &[PackImage],
     ) -> Result<()> {
-        self.timeline(thread)
-            .send_message(&self.runtime, room_id, thread, body, is_emote, mentions)
+        self.timeline(thread).send_message(
+            &self.runtime,
+            room_id,
+            thread,
+            body,
+            is_emote,
+            mentions,
+            images,
+        )
     }
 
     /// Send a reply to `in_reply_to` in the active room (local echo). Notifies
     /// the author of that message as well as `mentions`.
+    #[allow(clippy::too_many_arguments)]
     pub fn timeline_send_reply(
         &self,
         room_id: &str,
@@ -1636,6 +1668,7 @@ impl ParlotteClient {
         body: &str,
         is_emote: bool,
         mentions: &[String],
+        images: &[PackImage],
     ) -> Result<()> {
         self.timeline(thread).send_reply(
             &self.runtime,
@@ -1645,7 +1678,29 @@ impl ParlotteClient {
             body,
             is_emote,
             mentions,
+            images,
         )
+    }
+
+    /// Send a sticker to the active room or thread (local echo).
+    pub fn timeline_send_sticker(
+        &self,
+        room_id: &str,
+        thread: Option<&str>,
+        in_reply_to: Option<&str>,
+        image: &PackImage,
+    ) -> Result<()> {
+        self.timeline(thread)
+            .send_sticker(&self.runtime, room_id, thread, in_reply_to, image)
+    }
+
+    /// The custom emoji and stickers that can be sent in a room.
+    pub fn image_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
+        let room = self.room(room_id)?;
+        let client = self.client();
+        Ok(self
+            .runtime
+            .block_on_large_stack(async { crate::image_packs::load(client, &room).await }))
     }
 
     /// Toggle a reaction on a message in the active room (local echo).
@@ -2182,40 +2237,44 @@ impl ParlotteClient {
     ///
     /// For backwards-compatibility a bare `mxc://` URI string is also accepted.
     pub fn download_media(&self, media_source: &str) -> Result<Vec<u8>> {
-        use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
-        use matrix_sdk::ruma::events::room::MediaSource;
-        use matrix_sdk::ruma::OwnedMxcUri;
+        let source = parse_media_source(media_source)?;
+        self.runtime
+            .block_on_large_stack(self.fetch_media(source, MediaFormat::File))
+    }
 
-        // Try deserialising as full MediaSource JSON first; fall back to treating
-        // the string as a plain mxc URI for callers that pass one directly.
-        let source: MediaSource = serde_json::from_str(media_source)
-            .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(media_source)));
-
-        // Validate that whichever variant we ended up with has a valid mxc URI.
-        let uri_str = match &source {
-            MediaSource::Plain(uri) => uri.as_str(),
-            MediaSource::Encrypted(file) => file.url.as_str(),
-        };
-        if !uri_str.starts_with("mxc://") {
-            return Err(ParlotteError::Room {
-                message: format!("invalid mxc URI: {uri_str}"),
-            });
-        }
-
-        let client = self.client();
+    /// Download a small version of an image, at least `pixels` wide or high
+    /// if it's that large; the image itself if there's no such version, as for
+    /// encrypted ones. Gives up after a minute.
+    pub fn download_thumbnail(&self, media_source: &str, pixels: u32) -> Result<Vec<u8>> {
+        let source = parse_media_source(media_source)?;
+        let settings = MediaThumbnailSettings::new(pixels.into(), pixels.into());
         self.runtime.block_on_large_stack(async {
-            let request = MediaRequestParameters {
-                source,
-                format: MediaFormat::File,
+            let download = async {
+                let format = MediaFormat::Thumbnail(settings);
+                match self.fetch_media(source.clone(), format).await {
+                    Ok(image) => Ok(image),
+                    Err(_) => self.fetch_media(source, MediaFormat::File).await,
+                }
             };
-            client
-                .media()
-                .get_media_content(&request, true)
+            tokio::time::timeout(std::time::Duration::from_secs(60), download)
                 .await
-                .map_err(|e| ParlotteError::Room {
-                    message: format!("failed to download media: {e}"),
+                .unwrap_or_else(|_| {
+                    Err(ParlotteError::Network {
+                        message: "the image took too long".to_owned(),
+                    })
                 })
         })
+    }
+
+    async fn fetch_media(&self, source: MediaSource, format: MediaFormat) -> Result<Vec<u8>> {
+        let request = MediaRequestParameters { source, format };
+        self.client()
+            .media()
+            .get_media_content(&request, true)
+            .await
+            .map_err(|e| ParlotteError::Room {
+                message: format!("failed to download media: {e}"),
+            })
     }
 
     /// Ask the homeserver about a link in a room; `None` if there is nothing
@@ -2948,20 +3007,49 @@ type MediaFields = (
     Option<u64>,
 );
 
+/// Reads what `serialize_source` wrote, or a plain mxc:// URI.
+fn parse_media_source(source: &str) -> Result<MediaSource> {
+    let source: MediaSource = serde_json::from_str(source)
+        .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(source)));
+    let uri = match &source {
+        MediaSource::Plain(uri) => uri.as_str(),
+        MediaSource::Encrypted(file) => file.url.as_str(),
+    };
+    if !uri.starts_with("mxc://") {
+        return Err(ParlotteError::Room {
+            message: format!("invalid mxc URI: {uri}"),
+        });
+    }
+    Ok(source)
+}
+
+/// The full source, including the keys of encrypted files, so that
+/// `download_media` can decrypt them.
+fn serialize_source(source: &MediaSource) -> String {
+    serde_json::to_string(source).unwrap_or_else(|_| match source {
+        MediaSource::Plain(uri) => uri.to_string(),
+        MediaSource::Encrypted(file) => file.url.to_string(),
+    })
+}
+
+/// What a sticker shows, without where it's from.
+pub(crate) fn sticker_message(content: &StickerEventContent) -> MessageInfo {
+    MessageInfo {
+        body: content.body.clone(),
+        message_type: "sticker".to_owned(),
+        media_source: Some(serialize_source(&content.source.clone().into())),
+        media_mime_type: content.info.mimetype.clone(),
+        media_width: content.info.width.map(|v| u64::from(v) as u32),
+        media_height: content.info.height.map(|v| u64::from(v) as u32),
+        media_size: content.info.size.map(u64::from),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn extract_media_info(
     msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
 ) -> MediaFields {
     use matrix_sdk::ruma::events::room::message::MessageType;
-    use matrix_sdk::ruma::events::room::MediaSource;
-
-    // Serialize the full MediaSource (including encryption keys for E2EE rooms)
-    // so that download_media can reconstruct the correct variant for decryption.
-    let serialize_source = |source: &MediaSource| -> String {
-        serde_json::to_string(source).unwrap_or_else(|_| match source {
-            MediaSource::Plain(uri) => uri.to_string(),
-            MediaSource::Encrypted(file) => file.url.to_string(),
-        })
-    };
 
     match msgtype {
         MessageType::Image(img) => {
@@ -3314,7 +3402,11 @@ mod tests {
                 "send_attachment",
                 op(|c, r| c.send_attachment(r, None, "f.png", "image/png", vec![1], None, None)),
             ),
-            ("edit_message", op(|c, r| c.edit_message(r, EVENT, "new"))),
+            ("image_packs", op(|c, r| c.image_packs(r))),
+            (
+                "edit_message",
+                op(|c, r| c.edit_message(r, EVENT, "new", &[])),
+            ),
             ("redact_message", op(|c, r| c.redact_message(r, EVENT))),
             (
                 "report_content",
@@ -3374,12 +3466,20 @@ mod tests {
             ("create_dm", op(|c, u| c.create_dm(u))),
             (
                 "timeline_send_message",
-                op(|c, u| c.timeline_send_message(ROOM, None, "hi", false, &[u.into()])),
+                op(|c, u| c.timeline_send_message(ROOM, None, "hi", false, &[u.into()], &[])),
             ),
             (
                 "timeline_send_reply",
                 op(|c, u| {
-                    c.timeline_send_reply(ROOM, None, "$e:example.com", "hi", false, &[u.into()])
+                    c.timeline_send_reply(
+                        ROOM,
+                        None,
+                        "$e:example.com",
+                        "hi",
+                        false,
+                        &[u.into()],
+                        &[],
+                    )
                 }),
             ),
         ];

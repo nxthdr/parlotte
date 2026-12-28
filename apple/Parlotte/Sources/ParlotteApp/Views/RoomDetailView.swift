@@ -147,6 +147,10 @@ struct RoomDetailView: View {
                     ComposerSuggestions(place: .room)
                         .padding(.horizontal, Spacing.md)
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    ImagePicker(place: .room, replyingTo: $replyingTo)
+                        .padding(.horizontal, Spacing.md)
+                }
                 // Over the typing indicator, next to the composer.
                 .zIndex(1)
 
@@ -625,7 +629,7 @@ struct MessageBubble: View {
                 // Editing a file would replace it with text.
                 if message.mediaSource == nil {
                     Button {
-                        editText = message.body
+                        editText = message.editableText
                         isEditing = true
                     } label: {
                         Image(systemName: "pencil")
@@ -665,6 +669,8 @@ struct MessageBubble: View {
         switch message.messageType {
         case "image":
             MediaImageView(message: message)
+        case "sticker":
+            StickerView(message: message)
         case "file":
             MediaFileView(message: message)
         case "video":
@@ -681,14 +687,14 @@ struct MessageBubble: View {
                 .foregroundStyle(AppColor.textTertiary)
         case "emote":
             if let attributed {
-                Text("* \(senderName) ") + Text(attributed)
+                FormattedText(content: attributed, prefix: "* \(senderName) ")
             } else {
                 Text("* \(senderName) \(message.body)")
                     .italic()
             }
         default:
             if let attributed {
-                Text(attributed)
+                FormattedText(content: attributed)
             } else {
                 Text(message.body)
             }
@@ -774,9 +780,7 @@ private struct ReactionBar: View {
                     onToggle(group.key)
                 } label: {
                     HStack(spacing: Spacing.xxs) {
-                        Text(group.key)
-                            .font(.system(size: 13))
-                            .lineLimit(1)
+                        ReactionKey(key: group.key, size: 13)
                         if group.senders.count > 1 {
                             Text("\(group.senders.count)")
                                 .font(.system(size: 11))
@@ -803,6 +807,7 @@ private struct ReactionBar: View {
 }
 
 private struct ReactionPicker: View {
+    @Environment(AppState.self) private var appState
     let onPick: (String) -> Void
 
     private let commonEmoji = [
@@ -812,18 +817,28 @@ private struct ReactionPicker: View {
     ]
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(36)), count: 4), spacing: 4) {
-            ForEach(commonEmoji, id: \.self) { emoji in
-                Button {
-                    onPick(emoji)
-                } label: {
-                    Text(emoji)
-                        .font(.title2)
+        var seen = Set<String>()
+        let custom = appState.customEmoji.map(\.url).filter { seen.insert($0).inserted }
+        VStack(spacing: Spacing.sm) {
+            grid(commonEmoji) { Text($0).font(.title2) }
+            if !custom.isEmpty {
+                Divider()
+                ScrollView {
+                    grid(custom) { RemoteImageView(source: $0, size: .emoji, width: 26) }
                 }
-                .buttonStyle(.plain)
+                .frame(maxHeight: 124)
             }
         }
         .padding(8)
+    }
+
+    private func grid(_ keys: [String], label: @escaping (String) -> some View) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(36)), count: 4), spacing: 4) {
+            ForEach(keys, id: \.self) { key in
+                Button { onPick(key) } label: { label(key) }
+                    .buttonStyle(.plain)
+            }
+        }
     }
 }
 

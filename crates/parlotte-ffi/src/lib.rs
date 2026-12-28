@@ -57,6 +57,59 @@ pub struct UrlPreview {
     pub image: Option<String>,
 }
 
+/// Custom emoji and stickers that belong together.
+#[derive(uniffi::Record)]
+pub struct ImagePack {
+    pub id: String,
+    pub name: String,
+    pub images: Vec<PackImage>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PackImage {
+    /// Its name, as in ":name:".
+    pub shortcode: String,
+    /// Describes what's on it.
+    pub body: Option<String>,
+    /// mxc:// URI.
+    pub url: String,
+    /// For use within text.
+    pub is_emoticon: bool,
+    pub is_sticker: bool,
+    /// Its size and type, as the JSON that is sent along with a sticker.
+    pub info: Option<String>,
+}
+
+impl From<CorePackImage> for PackImage {
+    fn from(i: CorePackImage) -> Self {
+        Self {
+            shortcode: i.shortcode,
+            body: i.body,
+            url: i.url,
+            is_emoticon: i.is_emoticon,
+            is_sticker: i.is_sticker,
+            info: i.info,
+        }
+    }
+}
+
+impl From<PackImage> for CorePackImage {
+    fn from(i: PackImage) -> Self {
+        Self {
+            shortcode: i.shortcode,
+            body: i.body,
+            url: i.url,
+            is_emoticon: i.is_emoticon,
+            is_sticker: i.is_sticker,
+            info: i.info,
+        }
+    }
+}
+
+fn core_images(images: Vec<PackImage>) -> Vec<CorePackImage> {
+    images.into_iter().map(Into::into).collect()
+}
+
 /// A message that matches a search.
 #[derive(uniffi::Record)]
 pub struct SearchResult {
@@ -93,9 +146,9 @@ use parlotte_core::{
     EmojiInfo as CoreEmojiInfo, LoginMethods as CoreLoginMethods,
     MatrixSessionData as CoreMatrixSessionData, MessageBatch as CoreMessageBatch,
     MessageInfo as CoreMessageInfo, OidcSessionData as CoreOidcSessionData,
-    ParlotteClient as CoreClient, ParlotteError as CoreError, PublicRoomInfo as CorePublicRoomInfo,
-    PublicRoomsPage as CorePublicRoomsPage, ReactionInfo as CoreReactionInfo,
-    RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
+    PackImage as CorePackImage, ParlotteClient as CoreClient, ParlotteError as CoreError,
+    PublicRoomInfo as CorePublicRoomInfo, PublicRoomsPage as CorePublicRoomsPage,
+    ReactionInfo as CoreReactionInfo, RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
     RoomMemberInfo as CoreRoomMemberInfo, RoomNotificationMode as CoreRoomNotificationMode,
     SessionChangeEvent as CoreSessionChangeEvent, SessionInfo as CoreSessionInfo,
     SsoProvider as CoreSsoProvider, UserProfile as CoreUserProfile,
@@ -989,6 +1042,14 @@ impl ParlotteClientFFI {
         Ok(self.inner.download_media(&mxc_uri)?)
     }
 
+    pub fn download_thumbnail(
+        &self,
+        mxc_uri: String,
+        pixels: u32,
+    ) -> Result<Vec<u8>, ParlotteError> {
+        Ok(self.inner.download_thumbnail(&mxc_uri, pixels)?)
+    }
+
     /// Ask the homeserver about a link in a room; nil if there is nothing to
     /// show. Refused in encrypted rooms.
     pub fn url_preview(
@@ -1009,8 +1070,11 @@ impl ParlotteClientFFI {
         room_id: String,
         event_id: String,
         new_body: String,
+        images: Vec<PackImage>,
     ) -> Result<(), ParlotteError> {
-        Ok(self.inner.edit_message(&room_id, &event_id, &new_body)?)
+        Ok(self
+            .inner
+            .edit_message(&room_id, &event_id, &new_body, &core_images(images))?)
     }
 
     pub fn redact_message(&self, room_id: String, event_id: String) -> Result<(), ParlotteError> {
@@ -1254,6 +1318,7 @@ impl ParlotteClientFFI {
         body: String,
         is_emote: bool,
         mentions: Vec<String>,
+        images: Vec<PackImage>,
     ) -> Result<(), ParlotteError> {
         Ok(self.inner.timeline_send_message(
             &room_id,
@@ -1261,9 +1326,11 @@ impl ParlotteClientFFI {
             &body,
             is_emote,
             &mentions,
+            &core_images(images),
         )?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn timeline_send_reply(
         &self,
         room_id: String,
@@ -1272,6 +1339,7 @@ impl ParlotteClientFFI {
         body: String,
         is_emote: bool,
         mentions: Vec<String>,
+        images: Vec<PackImage>,
     ) -> Result<(), ParlotteError> {
         Ok(self.inner.timeline_send_reply(
             &room_id,
@@ -1280,7 +1348,34 @@ impl ParlotteClientFFI {
             &body,
             is_emote,
             &mentions,
+            &core_images(images),
         )?)
+    }
+
+    pub fn timeline_send_sticker(
+        &self,
+        room_id: String,
+        thread: Option<String>,
+        in_reply_to: Option<String>,
+        image: PackImage,
+    ) -> Result<(), ParlotteError> {
+        Ok(self.inner.timeline_send_sticker(
+            &room_id,
+            thread.as_deref(),
+            in_reply_to.as_deref(),
+            &image.into(),
+        )?)
+    }
+
+    pub fn image_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ParlotteError> {
+        let packs = self.inner.image_packs(&room_id)?.into_iter();
+        Ok(packs
+            .map(|pack| ImagePack {
+                id: pack.id,
+                name: pack.name,
+                images: pack.images.into_iter().map(Into::into).collect(),
+            })
+            .collect())
     }
 
     pub fn timeline_toggle_reaction(

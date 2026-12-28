@@ -5,6 +5,7 @@ pub mod client;
 pub mod devices;
 pub mod emoji;
 pub mod error;
+pub mod image_packs;
 pub mod message;
 pub mod notifications;
 pub mod recovery;
@@ -22,6 +23,7 @@ pub use client::ParlotteClient;
 pub use devices::{DeviceInfo, SignOutAuth, SignOutOutcome};
 pub use emoji::{all_emoji, EmojiEntry};
 pub use error::ParlotteError;
+pub use image_packs::{ImagePack, PackImage};
 pub use message::{
     AudioInfo, EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo,
     OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, ThreadInfo, UserProfile,

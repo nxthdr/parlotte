@@ -31,7 +31,7 @@ public protocol MatrixClientProtocol: Sendable {
     func sendMessage(roomId: String, body: String) async throws -> String
     @discardableResult
     func sendReply(roomId: String, eventId: String, body: String) async throws -> String
-    func editMessage(roomId: String, eventId: String, newBody: String) async throws
+    func editMessage(roomId: String, eventId: String, newBody: String, images: [PackImage]) async throws
     func redactMessage(roomId: String, eventId: String) async throws
     func reportContent(roomId: String, eventId: String, reason: String?) async throws
     func sendReaction(roomId: String, eventId: String, key: String) async throws -> String
@@ -43,6 +43,8 @@ public protocol MatrixClientProtocol: Sendable {
     func sendVoiceMessage(roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float]) async throws -> String
     func sendAttachment(roomId: String, thread: String?, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String
     func downloadMedia(mxcUri: String) async throws -> Data
+    /// A small version of an image, or the image itself if there is none.
+    func downloadThumbnail(mxcUri: String, pixels: UInt32) async throws -> Data
     /// Ask the homeserver about a link in a room; nil if there is nothing to
     /// show. Refused in encrypted rooms.
     func urlPreview(roomId: String, url: String) async throws -> UrlPreview?
@@ -92,8 +94,11 @@ public protocol MatrixClientProtocol: Sendable {
     func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws
     func canPinMessages(roomId: String) async throws -> Bool
     func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime?
-    func timelineSendMessage(roomId: String, thread: String?, body: String, isEmote: Bool, mentions: [String]) async throws
-    func timelineSendReply(roomId: String, thread: String?, inReplyTo: String, body: String, isEmote: Bool, mentions: [String]) async throws
+    func timelineSendMessage(roomId: String, thread: String?, body: String, isEmote: Bool, mentions: [String], images: [PackImage]) async throws
+    func timelineSendReply(roomId: String, thread: String?, inReplyTo: String, body: String, isEmote: Bool, mentions: [String], images: [PackImage]) async throws
+    func timelineSendSticker(roomId: String, thread: String?, inReplyTo: String?, image: PackImage) async throws
+    /// The custom emoji and stickers that can be sent in a room.
+    func imagePacks(roomId: String) async throws -> [ImagePack]
     func timelineToggleReaction(roomId: String, thread: String?, targetEventId: String, key: String) async throws
     func recoveryState() async -> RecoveryState
     func enableRecovery(passphrase: String?) async throws -> String

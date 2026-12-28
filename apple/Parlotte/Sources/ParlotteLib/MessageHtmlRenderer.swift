@@ -1,14 +1,38 @@
 import Foundation
 import SwiftUI
 
+/// A custom emoji in a message.
+public struct Emote: Hashable, Sendable {
+    public let url: String
+    public let name: String
+    public let description: String?
+    /// Which one in the message it is. Equal neighbours would become one.
+    public internal(set) var index = 0
+}
+
+public enum EmoteAttribute: AttributedStringKey {
+    public typealias Value = Emote
+    public static let name = "emote"
+}
+
+extension AttributedString {
+    var emotes: [Emote] { runs[EmoteAttribute.self].compactMap(\.0) }
+}
+
 /// Renders sanitised message HTML (`HtmlSanitizer`'s output: allowlisted tags,
 /// no attributes but a vetted `href`) as an `AttributedString`.
+///
+/// Custom emoji are their ":name:" with an `EmoteAttribute`, for the view to
+/// replace.
 ///
 /// Not `NSAttributedString`'s HTML importer: that starts WebKit, on the main
 /// thread — ~200 ms for the first message and a few ms for each one after,
 /// which froze the first scroll through a room — and its fonts don't survive
 /// the conversion for SwiftUI's `Text`, so bold and code came out plain.
 enum MessageHtmlRenderer {
+    /// More than this in a message stay text: each is a view's worth of work.
+    static let maxEmotes = 100
+
     /// `nil` when there's no visible text, so callers fall back to the body.
     static func render(_ html: String) -> AttributedString? {
         var renderer = Renderer()
@@ -47,6 +71,7 @@ enum MessageHtmlRenderer {
         private var afterMarker = false
         private var atLineStart = true
         private var endsWithSpace = false
+        private var emoteCount = 0
 
         mutating func tag(_ raw: Substring) {
             let closing = raw.first == "/"
@@ -63,6 +88,11 @@ enum MessageHtmlRenderer {
                 count(name, closing)
             case "div", "tr", "caption":
                 breakLine(1)
+            case "img":
+                guard var emote = MessageHtmlRenderer.emote(raw) else { return }
+                emoteCount += 1
+                emote.index = emoteCount
+                append(":\(emote.name):", emote: emoteCount <= MessageHtmlRenderer.maxEmotes ? emote : nil)
             case "td", "th":
                 if !closing, !atLineStart, owedNewlines == 0 { append("\t") }
                 if name == "th" { count(name, closing) }
@@ -133,7 +163,7 @@ enum MessageHtmlRenderer {
             endsWithSpace = false
         }
 
-        private mutating func append(_ text: String) {
+        private mutating func append(_ text: String, emote: Emote? = nil) {
             if owedNewlines > 0, !output.characters.isEmpty {
                 output.append(AttributedString(String(repeating: "\n", count: owedNewlines)))
             }
@@ -141,6 +171,7 @@ enum MessageHtmlRenderer {
             afterMarker = false
             var run = AttributedString(text)
             run.mergeAttributes(attributes)
+            if let emote { run[EmoteAttribute.self] = emote }
             output.append(run)
             endsWithSpace = text.last == " " || text.last == "\t"
             atLineStart = text.last == "\n"
@@ -174,6 +205,16 @@ enum MessageHtmlRenderer {
         let parts = tag.split(separator: "\"", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return nil }
         return URL(string: decodeEntities(parts[1]))
+    }
+
+    /// Re-emitted by the sanitiser as exactly `img src="…" title="…" alt="…"`.
+    private static func emote(_ tag: Substring) -> Emote? {
+        let parts = tag.split(separator: "\"", omittingEmptySubsequences: false)
+        guard parts.count == 7 else { return nil }
+        // Some apps put the colons in.
+        let name = decodeEntities(parts[3]).trimmingCharacters(in: CharacterSet(charactersIn: ":").union(.whitespacesAndNewlines))
+        let description = decodeEntities(parts[5])
+        return Emote(url: String(parts[1]), name: name.isEmpty ? "emoji" : name, description: description.isEmpty ? nil : description)
     }
 
     private static let namedEntities: [Substring: String] = [

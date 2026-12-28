@@ -9,9 +9,10 @@ public struct Composer {
             guard text != oldValue else { return }
             problem = nil
             withEmoji = replacingClosedShortcode(typedIn: oldValue)
-            query = Self.query(in: text, caret: Self.caret(from: oldValue, to: text))
+            query = Self.query(in: text, caret: Self.caret(from: oldValue, to: text), isCustomEmoji: isCustomEmoji)
             highlightedId = nil
             emoji = query?.kind == .emoji ? EmojiSearch.matches(for: query?.term ?? "", limit: Self.maxSuggestions) : []
+            customMatches = query?.kind == .emoji ? customEmoji.matching(query?.term ?? "") : []
         }
     }
 
@@ -19,12 +20,14 @@ public struct Composer {
     public enum Suggestion: Identifiable {
         case member(RoomMemberInfo)
         case emoji(String, shortcode: String)
+        case customEmoji(PackImage)
         case command(SlashCommand)
 
         public var id: String {
             switch self {
             case .member(let member): member.userId
             case .emoji(let emoji, _): emoji
+            case .customEmoji(let image): "\(image.shortcode) \(image.url)"
             case .command(let command): "/\(command.rawValue)"
             }
         }
@@ -42,10 +45,14 @@ public struct Composer {
     private(set) var query: Query?
     /// The emoji for the query, looked up once each time it changes.
     private var emoji: [EmojiSearch.Match] = []
+    /// The custom ones.
+    private var customMatches: [PackImage] = []
     /// The text with the emoji in place of the ":name:" just finished.
     private(set) var withEmoji: String?
     /// People picked from the suggestions, with the name put in the text.
     private var picked: [(name: String, userId: String)] = []
+    /// The custom emoji picked, by name: another pack can have the same one.
+    private var pickedEmoji: [String: PackImage] = [:]
     /// The suggestion the arrows moved to; nil means the first one.
     private var highlightedId: String?
 
@@ -54,6 +61,11 @@ public struct Composer {
 
     /// The room's members, loaded when a name starts being typed.
     var members: MemberList?
+
+    /// The room's custom emoji.
+    var customEmoji: [PackImage] = []
+    /// Whether the panel with custom emoji and stickers is open.
+    public var isPickingImage = false
 
     static let maxSuggestions = 6
 
@@ -65,7 +77,11 @@ public struct Composer {
         guard let query else { return [] }
         switch query.kind {
         case .member: return members(named: query.term, excluding: hidden).map(Suggestion.member)
-        case .emoji: return emoji.map { .emoji($0.emoji, shortcode: $0.shortcode) }
+        case .emoji:
+            // Both kinds, if there are.
+            let custom = customMatches.prefix(max(Self.maxSuggestions / 2, Self.maxSuggestions - emoji.count))
+            let suggestions = custom.map(Suggestion.customEmoji) + emoji.map { .emoji($0.emoji, shortcode: $0.shortcode) }
+            return Array(suggestions.prefix(Self.maxSuggestions))
         case .command:
             return SlashCommand.allCases.filter { $0.rawValue.hasPrefix(query.term.lowercased()) }.map(Suggestion.command)
         }
@@ -109,13 +125,31 @@ public struct Composer {
         switch suggestion {
         case .member(let member): new = "@\(member.shownName)"
         case .emoji(let emoji, _): new = emoji
+        case .customEmoji(let image): new = ":\(image.shortcode):"
         case .command(let command): new = "/\(command.rawValue)"
         }
         // One space after it, without doubling one that is already there.
         let gap = text[range.upperBound...].first?.isWhitespace == true ? "" : " "
+        // First: this isn't a ":name:" being finished by hand.
+        query = nil
         text.replaceSubrange(range, with: new + gap)
         query = nil
         if case .member(let member) = suggestion { picked.append((member.shownName, member.userId)) }
+        if case .customEmoji(let image) = suggestion { pickedEmoji[image.shortcode] = image }
+    }
+
+    mutating func insert(_ image: PackImage) {
+        let gap = text.isEmpty || text.last?.isWhitespace == true ? "" : " "
+        text += "\(gap):\(image.shortcode): "
+        query = nil
+        pickedEmoji[image.shortcode] = image
+    }
+
+    /// The custom emoji in the text.
+    var images: [PackImage] { (Array(pickedEmoji.values) + customEmoji).named(in: text) }
+
+    private func isCustomEmoji(_ term: String) -> Bool {
+        term.count >= 2 && customEmoji.contains { $0.shortcode.lowercased().hasPrefix(term.lowercased()) }
     }
 
     mutating func dismissSuggestions() { query = nil }
@@ -153,7 +187,9 @@ public struct Composer {
 
     /// Nil unless the change from `old` is the colon that ends an emoji's name.
     private func replacingClosedShortcode(typedIn old: String) -> String? {
-        guard let query, query.kind == .emoji, let emoji = EmojiSearch.emoji(for: query.term) else { return nil }
+        guard let query, query.kind == .emoji, let emoji = EmojiSearch.emoji(for: query.term),
+              // The room's own goes first.
+              !customEmoji.contains(where: { $0.shortcode == query.term }) else { return nil }
         var closed = old
         closed.insert(":", at: query.range.upperBound)
         guard text == closed else { return nil }
@@ -180,7 +216,7 @@ public struct Composer {
     }
 
     /// The "@name", ":emoji" or "/command" that ends at `caret`.
-    static func query(in text: String, caret: String.Index) -> Query? {
+    static func query(in text: String, caret: String.Index, isCustomEmoji: (String) -> Bool = { _ in false }) -> Query? {
         let before = text[..<caret]
         let start = before.lastIndex(where: \.isWhitespace).map(text.index(after:)) ?? text.startIndex
         // It must start a word: e-mail addresses and "10:30" don't count.
@@ -192,7 +228,7 @@ public struct Composer {
         // Someone to invite isn't one of the room's members.
         case .member where text.lowercased().hasPrefix("/invite "): return nil
         case .member: break
-        case .emoji: guard isShortcode(term) else { return nil }
+        case .emoji: guard isShortcode(term) || isCustomEmoji(term) else { return nil }
         case .command: guard at == text.startIndex, term.allSatisfy(\.isLetter) else { return nil }
         }
         return Query(kind: kind, range: at..<caret, term: term)

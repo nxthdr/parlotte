@@ -71,7 +71,12 @@ struct MessageDetailsView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Spacing.xs) {
                         ForEach(details.reactions) { reaction in
-                            header("\(reaction.key)  \(reaction.senders.count)")
+                            HStack(spacing: Spacing.xs) {
+                                ReactionKey(key: reaction.key, size: 13)
+                                Text("\(reaction.senders.count)").font(.system(size: 13, weight: .semibold))
+                            }
+                            .foregroundStyle(AppColor.textPrimary)
+                            .padding(.top, Spacing.md)
                             // The same person can be in several groups.
                             ForEach(reaction.senders.map { Entry(group: reaction.key, userId: $0) }, id: \.self) {
                                 person($0.userId)

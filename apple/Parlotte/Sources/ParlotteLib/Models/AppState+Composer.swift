@@ -41,6 +41,9 @@ extension AppState {
         self[composer: place].pick(suggestion)
     }
 
+    /// Put a custom emoji after the text.
+    public func insert(_ image: PackImage, in place: ComposerPlace = .room) { self[composer: place].insert(image) }
+
     public func dismissSuggestions(in place: ComposerPlace = .room) { self[composer: place].dismissSuggestions() }
 
     /// Call after each change of the text.
@@ -71,15 +74,16 @@ extension AppState {
             return nil
         }
         let sent = self[composer: place]
-        self[composer: place] = Composer()
+        self[composer: place] = emptyComposer()
         self[composer: place].members = sent.members
         return Task {
             let mentions = sent.mentions { memberProfiles[$0] != nil }
+            let images = sent.images
             func send(_ body: String, isEmote: Bool = false) async {
                 if let eventId {
-                    await sendReply(eventId: eventId, body: body, isEmote: isEmote, mentions: mentions, inThread: root)
+                    await sendReply(eventId: eventId, body: body, isEmote: isEmote, mentions: mentions, images: images, inThread: root)
                 } else {
-                    await sendMessage(body: body, isEmote: isEmote, mentions: mentions, inThread: root)
+                    await sendMessage(body: body, isEmote: isEmote, mentions: mentions, images: images, inThread: root)
                 }
             }
             switch parsed {

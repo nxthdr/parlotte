@@ -41,6 +41,10 @@ struct ThreadView: View {
                     ComposerSuggestions(place: .thread)
                         .padding(.horizontal, Spacing.md)
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    ImagePicker(place: .thread, replyingTo: $replyingTo)
+                        .padding(.horizontal, Spacing.md)
+                }
                 .zIndex(1)
 
             ComposerView(place: .thread, replyingTo: $replyingTo)

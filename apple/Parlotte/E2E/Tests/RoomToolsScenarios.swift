@@ -394,6 +394,46 @@ struct RoomToolsScenarios {
         }
     }
 
+    @Test("Custom emoji and stickers of a room's pack reach the other user, in messages, reactions and threads")
+    func customEmoji() async throws {
+        try await E2EWorld.run("custom emoji") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Fun", owner: alice, member: bob, isPublic: true)
+            try await w.makeImagePack(in: room, by: alice.user, emoji: ["blobcat"], stickers: ["wave"])
+            try await alice.open(room)
+            try await bob.open(room)
+            try await alice.wait("imagePacks.0.name", "eq", "Test pack")
+
+            // Typed, picked from the suggestions and sent.
+            try await alice.cmd("composer", ["text": "hi :blobc", "action": "pick"])
+            try await alice.cmd("composer", ["action": "send"])
+            try await bob.wait("messages.0.body", "eq", "hi :blobcat:")
+            try await bob.wait("messages.0.images.0.isLoaded", "eq", true)
+            // Other apps know it by its mark.
+            let first = try #require(try await bob.string("messages.0.eventId"))
+            let content = try #require(try await w.event(first, in: room, as: bob.user)["content"] as? [String: Any])
+            let html = try #require(content["formatted_body"] as? String)
+            try #require(html.contains("<img data-mx-emoticon src=\"mxc://") && html.contains("title=\"blobcat\""))
+
+            // An edit keeps it.
+            try await alice.cmd("edit", ["event": first, "body": "hello :blobcat:"])
+            try await bob.wait("messages.0.body", "eq", "hello :blobcat:")
+            try await bob.wait("messages.0.images.0.name", "eq", "blobcat")
+
+            try await bob.cmd("send_sticker", ["name": "wave", "replyTo": first])
+            try await alice.wait("messages.1.messageType", "eq", "sticker")
+            try await alice.wait("messages.1.images.0.isLoaded", "eq", true)
+            try #require(try await alice.string("messages.1.body") == "Sticker wave")
+            try #require(try await alice.string("messages.1.repliedToEventId") == first)
+
+            try await alice.cmd("thread", ["event": first])
+            try await bob.cmd("thread", ["event": first])
+            try await alice.cmd("send_sticker", ["name": "wave", "thread": true])
+            try await bob.wait("thread.messages.1.messageType", "eq", "sticker")
+            try #require(try await bob.int("messages.#") == 2)
+        }
+    }
+
     @Test("A thread from before this device was there counts and shows every reply")
     func olderThread() async throws {
         try await E2EWorld.run("older thread") { w in

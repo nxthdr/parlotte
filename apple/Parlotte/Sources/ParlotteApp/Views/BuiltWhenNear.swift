@@ -49,6 +49,7 @@ private struct EstimatedRowLayout: SwiftUI.Layout {
 
     private func height(width: CGFloat) -> CGFloat {
         if message.messageType == "image" { return 225 }
+        if message.messageType == "sticker" { return StickerView.width + 4 }
         let charactersPerLine = max(10, Int((width - Layout.messageIndent - Layout.receiptGutter) / 7))
         let lines = message.body.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
             .reduce(0) { $0 + 1 + $1.count / charactersPerLine }

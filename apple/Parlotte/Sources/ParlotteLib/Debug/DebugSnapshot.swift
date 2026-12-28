@@ -39,7 +39,7 @@ enum DebugJSON {
                 "highlighted": opt(s.quickSwitcher?.highlighted(in: s.quickSwitcherResults)?.displayName),
             ] as [String: Any],
             "composer": composer(s),
-            "messages": s.messages.map { message($0, hidden: hidden.contains($0.sender)) },
+            "messages": s.messages.map { message($0, s, hidden: hidden.contains($0.sender)) },
             "hasMoreMessages": s.hasMoreMessages,
             "isLoadingMoreMessages": s.isLoadingMoreMessages,
             // After jump_to: an older part of the room is shown.
@@ -48,12 +48,15 @@ enum DebugJSON {
             "highlightedEventId": opt(s.highlightedEventId),
             "details": details(s.messageDetails),
             "search": search(s.search),
+            "imagePacks": s.imagePacks.map { pack in
+                ["name": pack.name, "images": pack.images.map(\.shortcode)] as [String: Any]
+            },
             "recording": recording(s.voiceDraft),
             "playback": playback(s.audioPlayer),
             "thread": s.thread.map { thread in
                 [
                     "rootEventId": thread.rootEventId,
-                    "messages": thread.loaded.map { message($0, hidden: s.ignoredUsers.contains($0.sender)) },
+                    "messages": thread.loaded.map { message($0, s, hidden: s.ignoredUsers.contains($0.sender)) },
                     "hasMoreMessages": thread.hasMoreMessages,
                     "scrollTarget": opt(thread.scrollTarget?.eventId),
                 ] as [String: Any]
@@ -64,7 +67,7 @@ enum DebugJSON {
                 return ["eventId": message.eventId, "url": url.absoluteString, "title": page.title, "image": opt(page.image)]
             },
             "pins": [
-                "messages": s.pinnedMessages.map { message($0) },
+                "messages": s.pinnedMessages.map { message($0, s) },
                 "shown": opt(s.shownPin?.eventId),
                 "canPin": s.pins.canPin,
             ] as [String: Any],
@@ -113,7 +116,7 @@ enum DebugJSON {
         }
     }
 
-    static func message(_ m: MessageInfo, hidden: Bool = false) -> [String: Any] {
+    @MainActor static func message(_ m: MessageInfo, _ s: AppState, hidden: Bool = false) -> [String: Any] {
         [
             "eventId": m.eventId,
             "sender": m.sender,
@@ -133,12 +136,22 @@ enum DebugJSON {
             "thread": m.thread.map {
                 ["replyCount": $0.replyCount, "latestSender": opt($0.latestSender), "latestBody": opt($0.latestBody)] as [String: Any]
             } ?? NSNull(),
+            "images": images(in: m, s),
             "audio": m.audio.map {
                 ["durationMs": opt($0.durationMs), "waveform": $0.waveform.map(Double.init)] as [String: Any]
             } ?? NSNull(),
             "mediaMimeType": opt(m.mediaMimeType),
             "mediaSize": opt(m.mediaSize),
         ]
+    }
+
+    /// A message's custom emoji, or its sticker.
+    @MainActor private static func images(in m: MessageInfo, _ s: AppState) -> [[String: Any]] {
+        if m.messageType == "sticker", let source = m.mediaSource {
+            return [["name": m.body, "isLoaded": s.remoteImage(source, size: .sticker).image != nil]]
+        }
+        let emotes = MessageRenderCache.attributedString(for: m.formattedBody)?.emotes ?? []
+        return emotes.map { ["name": $0.name, "isLoaded": s.remoteImage($0.url, size: .emoji).image != nil] }
     }
 
     static func recording(_ draft: VoiceDraft?) -> Any {

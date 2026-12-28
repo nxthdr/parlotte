@@ -182,6 +182,23 @@ enum DebugCommands {
             }
             return ["composer": DebugJSON.composer(s, in: place)]
         },
+        "insert_emoji": Command(args: "name=shortcode [thread=false] [room]", help: "Put a custom emoji in the composer, as if picked from the panel") { a, s in
+            try await selectIfGiven(a, s)
+            let place: ComposerPlace = a.bool("thread") ? .thread : .room
+            try s.insert(await packImage(a, s) { $0.isEmoticon }, in: place)
+            return ["composer": DebugJSON.composer(s, in: place)]
+        },
+        "send_sticker": Command(args: "name=shortcode [thread=false] [replyTo=eventId] [room]", help: "Send a sticker of the room's packs") { a, s in
+            try await selectIfGiven(a, s)
+            let image = try await packImage(a, s) { $0.isSticker }
+            await s.sendSticker(image, in: a.bool("thread") ? .thread : .room, replyingTo: a.raw["replyTo"] as? String)
+            return [:]
+        },
+        "image_picker": Command(args: "open=true [thread=false] [room]", help: "Open or close the panel with custom emoji and stickers") { a, s in
+            try await selectIfGiven(a, s)
+            s[composer: a.bool("thread") ? .thread : .room].isPickingImage = a.bool("open")
+            return [:]
+        },
         "record": Command(args: "action=start|send|cancel [thread=false] [replyTo=eventId] [room]", help: "Record a voice message (headless: a test tone), then send it or give it up") { a, s in
             try await selectIfGiven(a, s)
             switch try a.string("action") {
@@ -641,6 +658,15 @@ enum DebugCommands {
             await s.refreshRooms()
             return appeared()
         }
+    }
+
+    private static func packImage(_ a: DebugArgs, _ s: AppState, where isWanted: (PackImage) -> Bool) async throws -> PackImage {
+        await s.loadImagePacks()
+        let name = try a.string("name")
+        guard let image = s.imagePacks.flatMap(\.images).first(where: { $0.shortcode == name && isWanted($0) }) else {
+            throw DebugError.badRequest("no such image; the packs have: \(s.imagePacks.flatMap(\.images).map(\.shortcode))")
+        }
+        return image
     }
 
     /// Find the message targeted by `event` / `match` / `index`, waiting for

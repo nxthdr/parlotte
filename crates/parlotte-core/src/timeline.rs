@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{pin_mut, StreamExt};
+use matrix_sdk::ruma::events::relation::{Reply, Thread};
 use matrix_sdk::ruma::events::room::message::{
-    RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+    Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, AnySyncTimelineEvent, Mentions};
 use matrix_sdk::ruma::serde::Raw;
@@ -35,8 +36,10 @@ use matrix_sdk_ui::timeline::{
 
 use crate::client::{
     extract_audio_info, extract_body_and_formatted, extract_media_info, message_type_str,
+    sticker_message,
 };
 use crate::error::{ParlotteError, Result};
+use crate::image_packs::{self, PackImage};
 use crate::message::{MessageInfo, ReactionInfo, ReadReceipt, ThreadInfo};
 use crate::stack::BlockOnLargeStack;
 
@@ -289,7 +292,8 @@ impl TimelineManager {
         })
     }
 
-    /// Send a plain-text message to the active room as a local echo.
+    /// Send a text message to the active room as a local echo.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_message(
         &self,
         runtime: &tokio::runtime::Runtime,
@@ -298,12 +302,13 @@ impl TimelineManager {
         body: &str,
         is_emote: bool,
         mentions: &[String],
+        images: &[PackImage],
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id, thread)?;
-        let content =
-            RoomMessageEventContent::from(message_content(body, is_emote)).add_mentions(mentions);
+        let content = RoomMessageEventContent::from(message_content(body, is_emote, images))
+            .add_mentions(mentions);
         let content = AnyMessageLikeEventContent::RoomMessage(content);
         runtime.block_on_large_stack(async {
             timeline
@@ -327,18 +332,50 @@ impl TimelineManager {
         body: &str,
         is_emote: bool,
         mentions: &[String],
+        images: &[PackImage],
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let event_id = parse_event_id(in_reply_to)?;
         let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id, thread)?;
-        let content = message_content(body, is_emote).add_mentions(mentions);
+        let content = message_content(body, is_emote, images).add_mentions(mentions);
         runtime.block_on_large_stack(async {
             timeline
                 .send_reply(content, event_id)
                 .await
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to send reply: {e}"),
+                })
+        })?;
+        Ok(())
+    }
+
+    /// Send a sticker to the active room as a local echo.
+    pub fn send_sticker(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        room_id: &str,
+        thread: Option<&str>,
+        in_reply_to: Option<&str>,
+        image: &PackImage,
+    ) -> Result<()> {
+        let room_id = parse_room_id(room_id)?;
+        let mut content = image_packs::sticker(image)?;
+        if let Some(event_id) = in_reply_to {
+            let event_id = parse_event_id(event_id)?;
+            content.relates_to = Some(match thread {
+                Some(root) => Relation::Thread(Thread::reply(parse_event_id(root)?, event_id)),
+                None => Relation::Reply(Reply::with_event_id(event_id)),
+            });
+        }
+        let timeline = self.require_timeline(&room_id, thread)?;
+        runtime.block_on_large_stack(async {
+            // Puts it in the thread, if it isn't a reply.
+            timeline
+                .send(AnyMessageLikeEventContent::Sticker(content))
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to send sticker: {e}"),
                 })
         })?;
         Ok(())
@@ -504,12 +541,19 @@ async fn subscribe(
     }
 }
 
-/// `is_emote`: what the sender does, as in "/me waves".
-fn message_content(body: &str, is_emote: bool) -> RoomMessageEventContentWithoutRelation {
-    if is_emote {
-        RoomMessageEventContentWithoutRelation::emote_plain(body)
-    } else {
-        RoomMessageEventContentWithoutRelation::text_plain(body)
+/// `is_emote`: what the sender does, as in "/me waves". The `images` take the
+/// place of their ":name:" in the text.
+pub(crate) fn message_content(
+    body: &str,
+    is_emote: bool,
+    images: &[PackImage],
+) -> RoomMessageEventContentWithoutRelation {
+    type Content = RoomMessageEventContentWithoutRelation;
+    match (image_packs::html_with_images(body, images), is_emote) {
+        (Some(html), true) => Content::emote_html(body, html),
+        (Some(html), false) => Content::text_html(body, html),
+        (None, true) => Content::emote_plain(body),
+        (None, false) => Content::text_plain(body),
     }
 }
 
@@ -527,10 +571,6 @@ fn parse_mentions(user_ids: &[String]) -> Result<Mentions> {
     Ok(Mentions::with_user_ids(user_ids))
 }
 
-/// Map the timeline's current items to renderable `MessageInfo`s, oldest first.
-/// Virtual items (date dividers, read markers) and non-message events
-/// (membership/state changes, polls, stickers) are skipped. The read receipts
-/// of those go to the message before them.
 /// The replies in threads among the events loaded, by the ID of the thread's
 /// first message. The SDK's own summaries miss threads whose replies weren't
 /// synced live (they came while the app was closed, or before it knew about
@@ -603,6 +643,10 @@ pub(crate) fn extract_thread_root(event: &Raw<AnySyncTimelineEvent>) -> Option<O
     EventId::parse(relation.get("event_id")?.as_str()?).ok()
 }
 
+/// Map the timeline's current items to renderable `MessageInfo`s, oldest first.
+/// Virtual items (date dividers, read markers) and non-message events
+/// (membership/state changes, polls) are skipped. The read receipts
+/// of those go to the message before them.
 fn snapshot(items: &Vector<Arc<TimelineItem>>, replies: &ThreadReplies) -> Vec<MessageInfo> {
     let mut messages: Vec<MessageInfo> = Vec::new();
     for item in items {
@@ -668,6 +712,17 @@ fn timeline_item_to_message(item: &TimelineItem, replies: &ThreadReplies) -> Opt
                         audio: extract_audio_info(msgtype),
                     })
                 }
+                MsgLikeKind::Sticker(sticker) => Some(MessageInfo {
+                    item_id,
+                    send_state,
+                    event_id,
+                    sender,
+                    timestamp_ms,
+                    replied_to_event_id,
+                    reactions,
+                    thread,
+                    ..sticker_message(sticker.content())
+                }),
                 MsgLikeKind::UnableToDecrypt(_) => Some(MessageInfo {
                     item_id,
                     send_state,
@@ -693,7 +748,7 @@ fn timeline_item_to_message(item: &TimelineItem, replies: &ThreadReplies) -> Opt
                     thread,
                     ..Default::default()
                 }),
-                // Redacted messages, stickers, polls, locations and other
+                // Redacted messages, polls, locations and other
                 // message-like kinds are not rendered by the current UI.
                 _ => None,
             }

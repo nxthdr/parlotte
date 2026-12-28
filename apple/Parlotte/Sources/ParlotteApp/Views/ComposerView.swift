@@ -140,7 +140,19 @@ struct ComposerView: View {
                     }
                 }
 
-            let canSend = !appState[composer: place].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !appState.imagePacks.isEmpty {
+            Button { appState[composer: place].isPickingImage.toggle() } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 16))
+                    .foregroundStyle(AppColor.textSecondary)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .help("Custom emoji and stickers")
+            .accessibilityLabel("Custom emoji and stickers")
+        }
+
+        let canSend = !appState[composer: place].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button {
                 if canSend { send() } else { Task { await appState.startRecording(in: place) } }
             } label: {
@@ -222,6 +234,9 @@ struct ComposerSuggestions: View {
                     .font(.system(size: 17))
                     .frame(width: 22)
                 text(":\(shortcode):")
+            case .customEmoji(let image):
+                RemoteImageView(source: image.url, size: .emoji, width: 22)
+                text(":\(image.shortcode):", detail: image.body)
             case .command(let command):
                 text(command.usage, detail: command.summary)
             }
