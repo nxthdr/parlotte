@@ -1,6 +1,7 @@
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::event_handler::EventHandlerHandle;
 use matrix_sdk::ruma::events::typing::SyncTypingEvent;
+use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::Client;
 use matrix_sdk::LoopCtrl;
 use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
@@ -22,6 +23,10 @@ pub trait SyncListener: Send + Sync + 'static {
     /// `user_ids` contains the full set of currently-typing users (not a delta).
     fn on_typing_update(&self, _room_id: String, _user_ids: Vec<String>) {}
 
+    /// Called when messages of a room that couldn't be read before were
+    /// decrypted, and can now be found by a search.
+    fn on_messages_decrypted(&self, _room_id: String) {}
+
     /// Called when the persistent sync loop has stopped and will deliver no
     /// further updates. `error` is `None` for a clean stop (the caller asked
     /// it to stop) and `Some(message)` if the loop gave up after repeated
@@ -37,7 +42,7 @@ pub trait SyncListener: Send + Sync + 'static {
 struct SyncGeneration {
     stop_flag: Arc<AtomicBool>,
     join: tokio::task::JoinHandle<()>,
-    room_info_join: tokio::task::JoinHandle<()>,
+    notify_join: tokio::task::JoinHandle<()>,
     client: Client,
     typing_handle: EventHandlerHandle,
     listener: Arc<dyn SyncListener>,
@@ -88,7 +93,7 @@ impl SyncManager {
     fn shutdown_generation(gen: SyncGeneration) {
         gen.stop_flag.store(true, Ordering::SeqCst);
         gen.join.abort();
-        gen.room_info_join.abort();
+        gen.notify_join.abort();
         gen.client.remove_event_handler(gen.typing_handle);
         if !gen.reported.swap(true, Ordering::SeqCst) {
             gen.listener.on_sync_stopped(None);
@@ -110,9 +115,9 @@ impl SyncManager {
             gen.stop_flag.store(true, Ordering::SeqCst);
             gen.client.remove_event_handler(gen.typing_handle);
             gen.join.abort();
-            gen.room_info_join.abort();
+            gen.notify_join.abort();
             let _ = gen.join.await;
-            let _ = gen.room_info_join.await;
+            let _ = gen.notify_join.await;
             if !gen.reported.swap(true, Ordering::SeqCst) {
                 gen.listener.on_sync_stopped(None);
             }
@@ -130,6 +135,7 @@ impl SyncManager {
         &self,
         client: matrix_sdk::Client,
         runtime: &tokio::runtime::Runtime,
+        decrypted: tokio::sync::broadcast::Receiver<OwnedRoomId>,
         listener: Arc<dyn SyncListener>,
     ) -> Result<()> {
         let mut current = self.current.lock().unwrap();
@@ -160,11 +166,15 @@ impl SyncManager {
                 }
             });
 
-        let room_info_join = runtime.spawn(notify_room_info_changes(
+        let room_info_changes = notify_room_info_changes(
             client.room_info_notable_update_receiver(),
             stop_flag.clone(),
             listener.clone(),
-        ));
+        );
+        let decryptions = notify_decrypted(decrypted, listener.clone());
+        let notify_join = runtime.spawn(async move {
+            tokio::join!(room_info_changes, decryptions);
+        });
 
         let settings = SyncSettings::default().timeout(Duration::from_secs(30));
         let loop_client = client.clone();
@@ -241,7 +251,7 @@ impl SyncManager {
         *current = Some(SyncGeneration {
             stop_flag,
             join,
-            room_info_join,
+            notify_join,
             client,
             typing_handle,
             listener,
@@ -283,6 +293,19 @@ async fn notify_room_info_changes(
             break;
         }
         listener.on_sync_update();
+    }
+}
+
+async fn notify_decrypted(
+    mut rooms: tokio::sync::broadcast::Receiver<OwnedRoomId>,
+    listener: Arc<dyn SyncListener>,
+) {
+    loop {
+        match rooms.recv().await {
+            Ok(room_id) => listener.on_messages_decrypted(room_id.to_string()),
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => break,
+        }
     }
 }
 

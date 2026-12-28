@@ -98,18 +98,11 @@ struct EncryptionScenarios {
             try await phone.cmd("search", ["action": "older"], timeout: 60)
             try await phone.wait("search.hasUndecrypted", "eq", true)
             try #require(try await phone.strings("search.results.*.body").isEmpty)
-            try await phone.cmd("search", ["action": "close"])
 
+            // The search stays open, and shows what the keys unlock by itself.
             let recovered = try await phone.cmd("recover", ["key": key])
             try #require(recovered["accepted"] as? Bool == true)
-            try await eventually("the keys to unlock the first message", timeout: 30) {
-                try await phone.cmd("search", ["text": "diary"])
-                try await phone.cmd("search", ["action": "older"], timeout: 60)
-                try await phone.wait("search.resultsText", "eq", "diary")
-                let found = try await phone.strings("search.results.*.body") == ["dear diary"]
-                if !found { try await phone.cmd("search", ["action": "close"]) }
-                return found
-            }
+            try await phone.wait("search.results.*.body", "eq", ["dear diary"], timeout: 30)
             try await phone.wait("search.hasUndecrypted", "eq", false)
         }
     }

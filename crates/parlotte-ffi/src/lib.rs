@@ -737,6 +737,9 @@ impl parlotte_core::VerificationListener for VerificationListenerBridge {
 pub trait ParlotteSyncListener: Send + Sync {
     fn on_sync_update(&self);
     fn on_typing_update(&self, room_id: String, user_ids: Vec<String>);
+    /// Called when messages of a room that couldn't be read before were
+    /// decrypted, and can now be found by a search.
+    fn on_messages_decrypted(&self, room_id: String);
     /// Called when the sync loop has stopped. `error` is `None` for a clean
     /// stop and `Some(message)` if it gave up after repeated failures.
     fn on_sync_stopped(&self, error: Option<String>);
@@ -754,6 +757,10 @@ impl parlotte_core::SyncListener for SyncListenerBridge {
 
     fn on_typing_update(&self, room_id: String, user_ids: Vec<String>) {
         self.inner.on_typing_update(room_id, user_ids);
+    }
+
+    fn on_messages_decrypted(&self, room_id: String) {
+        self.inner.on_messages_decrypted(room_id);
     }
 
     fn on_sync_stopped(&self, error: Option<String>) {

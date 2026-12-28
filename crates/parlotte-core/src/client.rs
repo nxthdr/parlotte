@@ -1358,8 +1358,12 @@ impl ParlotteClient {
     /// Uses long-polling (30s timeout) instead of periodic polling.
     pub fn start_sync(&self, listener: Arc<dyn SyncListener>) -> Result<()> {
         self.follow_messages()?;
-        self.sync_manager
-            .start_persistent_sync(self.client().clone(), &self.runtime, listener)
+        self.sync_manager.start_persistent_sync(
+            self.client().clone(),
+            &self.runtime,
+            self.search_index.subscribe_to_decrypted(),
+            listener,
+        )
     }
 
     /// Stop the persistent sync loop.

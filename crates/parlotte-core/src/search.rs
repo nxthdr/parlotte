@@ -27,7 +27,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
 
 use crate::error::{ParlotteError, Result};
@@ -77,6 +77,8 @@ pub(crate) struct SearchIndex {
     path: Option<PathBuf>,
     /// How often `forget_progress` was called.
     gaps: AtomicU64,
+    /// Rooms where messages that couldn't be read were just taken in.
+    decrypted: broadcast::Sender<OwnedRoomId>,
     /// Keeps the index up to date; see `follow`.
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -123,6 +125,7 @@ impl SearchIndex {
             db: Mutex::new(db.unwrap_or_else(in_memory)),
             path,
             gaps: AtomicU64::new(0),
+            decrypted: broadcast::channel(100).0,
             task: Mutex::new(None),
         }
     }
@@ -147,6 +150,11 @@ impl SearchIndex {
             task.abort();
             let _ = task.await;
         }
+    }
+
+    /// The rooms where a search may find more, as late keys arrive.
+    pub fn subscribe_to_decrypted(&self) -> broadcast::Receiver<OwnedRoomId> {
+        self.decrypted.subscribe()
     }
 
     /// Start keeping the index up to date. Does nothing if it already is.
@@ -432,6 +440,8 @@ async fn follow<E>(
                     if let Err(e) = take_in_decrypted(&index, &room, &events).await {
                         tracing::warn!("failed to index decrypted messages: {e}");
                     }
+                    // Fails when nobody listens.
+                    let _ = index.decrypted.send(room_id);
                 }
                 Some(Ok(RedecryptorReport::BackupAvailable)) => {}
                 Some(Ok(RedecryptorReport::Lagging) | Err(_)) => everything_at = retry(),

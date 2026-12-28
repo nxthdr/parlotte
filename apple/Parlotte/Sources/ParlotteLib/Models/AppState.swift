@@ -2154,6 +2154,10 @@ private final class SyncUpdateHandler: ParlotteSyncListener, @unchecked Sendable
         }
     }
 
+    func onMessagesDecrypted(roomId: String) {
+        Task { @MainActor [weak appState] in appState?.handleMessagesDecrypted(roomId: roomId) }
+    }
+
     func onSyncStopped(error: String?) {
         Task { @MainActor [weak appState] in
             await appState?.handleSyncStopped(error: error)

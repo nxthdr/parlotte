@@ -16,6 +16,8 @@ public struct MessageSearch {
     public internal(set) var isSearchingOlder = false
     public internal(set) var problem: String?
 
+    /// Messages were decrypted while searching older ones, which goes first.
+    var isOutdated = false
     var limit = Self.pageSize
     /// Tells apart two searches: what an earlier one finds is discarded.
     var request = UUID()
@@ -71,7 +73,12 @@ extension AppState {
         let known = Set(search?.results.map(\.eventId) ?? [])
         // Closed, or looking for something else by now.
         func isCurrent() -> Bool { search?.roomId == roomId && search?.text == text && search?.isSearchingOlder == true }
-        defer { if search?.roomId == roomId { search?.isSearchingOlder = false } }
+        defer {
+            if search?.roomId == roomId {
+                search?.isSearchingOlder = false
+                if search?.isOutdated == true { runSearch() }
+            }
+        }
 
         for _ in 0..<MessageSearch.olderPages {
             do {
@@ -88,11 +95,18 @@ extension AppState {
         }
     }
 
+    /// Late keys unlocked messages, which the open search may now find.
+    func handleMessagesDecrypted(roomId: String) {
+        guard let search, search.roomId == nil || search.roomId == roomId else { return }
+        if search.isSearchingOlder { self.search?.isOutdated = true } else { runSearch() }
+    }
+
     @discardableResult
     private func runSearch(after delay: Duration = .zero) -> Task<Void, Never>? {
         guard let client, let search else { return nil }
         let request = UUID()
         self.search?.request = request
+        self.search?.isOutdated = false
         return Task {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard self.search?.request == request else { return }
