@@ -37,6 +37,12 @@ extension E2EApp {
 }
 
 extension E2EWorld {
+    /// Today's date as `jump_to` takes it.
+    public static func today() -> String {
+        let day = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: Date())
+        return String(format: "%04d-%02d-%02d", day.year!, day.month!, day.day!)
+    }
+
     /// Register alice + bob and launch both logged-in instances concurrently.
     public func pair() async throws -> (alice: E2EApp, bob: E2EApp) {
         async let a = user("alice")
@@ -61,5 +67,16 @@ extension E2EWorld {
         try await owner.open(roomId)
         try await member.open(roomId)
         return roomId
+    }
+}
+
+/// In view, and still there once the rows around it are laid out and more
+/// history has loaded.
+public func staysOnScreen(_ event: String, in app: E2EApp) async throws {
+    for _ in 1...2 {
+        try await eventually("the message to be in view") {
+            (try await app.cmd("on_screen")["events"] as? [String])?.contains(event) ?? false
+        }
+        try await Task.sleep(for: .milliseconds(800))
     }
 }

@@ -45,6 +45,7 @@ struct ParlotteApp: App {
             // per launch and printed to stderr.
             let envToken = ProcessInfo.processInfo.environment["PARLOTTE_DEBUG_TOKEN"] ?? ""
             let token = envToken.count >= 16 ? envToken : AppState.randomToken(byteCount: 24)
+            if Self.isHeadless { state.useTestSound() }
             let server = DebugServer(appState: state, authToken: token)
             do {
                 // Port 0 = OS-assigned; report the real one (the e2e harness
@@ -94,7 +95,10 @@ struct ParlotteApp: App {
         }
         .defaultSize(ContentView.initialSize(hasSavedSession: appState.hasSavedSession))
         .windowStyle(.hiddenTitleBar)
-        .commands { QuickSwitcherCommands(appState: appState) }
+        .commands {
+            QuickSwitcherCommands(appState: appState)
+            SearchCommands(appState: appState)
+        }
     }
 
     /// Before the window had an id, SwiftUI saved its frame under the root

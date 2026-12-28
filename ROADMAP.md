@@ -30,16 +30,16 @@ in the code, CLAUDE.md and git history.
 - [x] Edit, delete, reply, reactions, typing indicators
 - [x] Rich text rendering
 - [x] Images and files (send, display, download)
-- [ ] Voice messages
-- [ ] Threads
-- [ ] Pinned messages
-- [ ] Message search
-- [ ] URL previews (opt-in)
-- [ ] Reaction and read-receipt viewers
-- [ ] Custom emoji and stickers
+- [x] Voice messages
+- [x] Threads
+- [x] Pinned messages
+- [x] Message search
+- [x] URL previews (opt-in)
+- [x] Reaction and read-receipt viewers
+- [x] Custom emoji and stickers
 - [x] Mention people with @ suggestions
-- [ ] Emoji autocomplete and slash commands
-- [ ] Jump to date / message
+- [x] Emoji autocomplete and slash commands
+- [x] Jump to date / message
 
 ## Calls
 - [ ] Voice and video calls (Element Call / MatrixRTC)

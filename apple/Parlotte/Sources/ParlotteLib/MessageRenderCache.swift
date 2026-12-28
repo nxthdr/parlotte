@@ -58,7 +58,7 @@ public enum HtmlSanitizer {
     /// renderer fetch CSS `url()` resources. The only attribute that
     /// survives is a scheme-validated `href` on `a`.
     /// This matches the Matrix spec's `formatted_body` allowlist, minus
-    /// `img` (NSAttributedString fetches the URL) and the wrappers we handle
+    /// `img` (but see `customEmoji`) and the wrappers we handle
     /// ourselves (`html`, `body`).
     private static let allowedTags: Set<String> = [
         "a", "b", "i", "u", "s", "strong", "em", "del", "code", "pre",
@@ -138,6 +138,8 @@ public enum HtmlSanitizer {
                 } else {
                     out.append("<\(name)>")
                 }
+            } else if name == "img", !isClosing {
+                out.append(customEmoji(in: tagText) ?? "")
             }
             // else: drop the tag, keep surrounding text.
             i = html.index(after: gt)
@@ -151,21 +153,7 @@ public enum HtmlSanitizer {
     /// matches a pure-ASCII-letter scheme, so encoded schemes are rejected
     /// before the HTML parser gets a chance to decode them.
     private static func safeHref(in tag: Substring) -> String? {
-        guard let range = tag.range(
-            of: "href\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
-            options: [.regularExpression, .caseInsensitive]
-        ) else { return nil }
-
-        guard let eq = tag[range].firstIndex(of: "=") else { return nil }
-        var value = tag[tag.index(after: eq)..<range.upperBound]
-            .trimmingCharacters(in: .whitespaces)
-        if (value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2)
-            || (value.hasPrefix("'") && value.hasSuffix("'") && value.count >= 2)
-        {
-            value = String(value.dropFirst().dropLast())
-        }
-
-        guard let colon = value.firstIndex(of: ":") else { return nil }
+        guard let value = attribute("href", in: tag), let colon = value.firstIndex(of: ":") else { return nil }
         let scheme = value[..<colon].lowercased()
         guard scheme.allSatisfy({ $0.isLetter }), safeHrefSchemes.contains(scheme) else {
             return nil
@@ -173,6 +161,37 @@ public enum HtmlSanitizer {
         // No quotes in the re-embedded value — prevents attribute breakout.
         guard !value.contains("\""), !value.contains("'") else { return nil }
         return value
+    }
+
+    private static func attribute(_ name: String, in tag: Substring) -> String? {
+        guard let range = tag.range(
+            of: "\(name)\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+            options: [.regularExpression, .caseInsensitive]
+        ) else { return nil }
+
+        guard let eq = tag[range].firstIndex(of: "=") else { return nil }
+        let value = tag[tag.index(after: eq)..<range.upperBound]
+            .trimmingCharacters(in: .whitespaces)
+        if (value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2)
+            || (value.hasPrefix("'") && value.hasSuffix("'") && value.count >= 2)
+        {
+            return String(value.dropFirst().dropLast())
+        }
+        return value
+    }
+
+    /// Images are only kept if they're from the homeserver: anything else could
+    /// tell its server who reads the message. All are taken for custom emoji,
+    /// as the SDK removes the attribute that says so. Re-emitted with exactly
+    /// `src`, `title` and `alt`.
+    private static func customEmoji(in tag: Substring) -> String? {
+        guard let src = attribute("\\ssrc", in: tag), src.hasPrefix("mxc://"),
+              src.dropFirst(6).allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._:/-[]".contains($0)) })
+        else { return nil }
+        let alt = attribute("\\salt", in: tag) ?? ""
+        let title = attribute("\\stitle", in: tag) ?? alt
+        func quoted(_ value: String) -> String { "\"\(value.replacingOccurrences(of: "\"", with: "&quot;"))\"" }
+        return "<img src=\(quoted(src)) title=\(quoted(title)) alt=\(quoted(alt))>"
     }
 
     private static func extractTagName(_ tag: Substring) -> String {

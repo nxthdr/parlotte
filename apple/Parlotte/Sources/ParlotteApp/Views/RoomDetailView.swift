@@ -6,11 +6,9 @@ import UniformTypeIdentifiers
 
 struct RoomDetailView: View {
     @Environment(AppState.self) private var appState
-    @State private var showLeaveConfirm = false
     @State private var showMembers = false
     @State private var showSettings = false
     @State private var replyingTo: MessageInfo?
-    @FocusState private var isComposerFocused: Bool
 
     private var selectedRoom: some View {
         let room = appState.rooms.first { $0.id == appState.selectedRoomId }
@@ -44,6 +42,16 @@ struct RoomDetailView: View {
 
                     Spacer()
 
+                    Button { appState.openSearch() } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.body)
+                            .foregroundStyle(AppColor.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Search messages (⌘F)")
+
                     // Members pill
                     Button { showMembers = true } label: {
                         HStack(spacing: Spacing.xs) {
@@ -61,11 +69,14 @@ struct RoomDetailView: View {
 
                     // Overflow menu
                     Menu {
+                        Button { appState.jumpDate = Date() } label: {
+                            Label("Jump to Date…", systemImage: "calendar")
+                        }
                         Button { showSettings = true } label: {
                             Label("Room Settings", systemImage: "gearshape")
                         }
                         Divider()
-                        Button(role: .destructive) { showLeaveConfirm = true } label: {
+                        Button(role: .destructive) { appState.isConfirmingLeave = true } label: {
                             Label("Leave Room", systemImage: "arrow.right.square")
                         }
                     } label: {
@@ -97,7 +108,7 @@ struct RoomDetailView: View {
                 Text(room.displayName)
                     .font(.system(size: 20, weight: .semibold))
                 Button("Accept Invite") {
-                    Task { await appState.joinRoom(roomId: room.id) }
+                    Task { await appState.joinRoom(room.id) }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -120,6 +131,8 @@ struct RoomDetailView: View {
             Divider()
                 .opacity(0.5)
 
+            PinnedBanner()
+
             // Message list. It takes whatever space is left, as an overlay so
             // that its content never takes part in sizing this stack: a stack
             // asks each child for its size, and a ScrollView answers by
@@ -127,8 +140,15 @@ struct RoomDetailView: View {
             // indicator below.
             Color.clear
                 .overlay { messageList }
+                .overlay(alignment: .top) {
+                    if appState.isJumping { JumpingIndicator() }
+                }
                 .overlay(alignment: .bottomLeading) {
-                    MentionSuggestions()
+                    ComposerSuggestions(place: .room)
+                        .padding(.horizontal, Spacing.md)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    ImagePicker(place: .room, replyingTo: $replyingTo)
                         .padding(.horizontal, Spacing.md)
                 }
                 // Over the typing indicator, next to the composer.
@@ -150,117 +170,7 @@ struct RoomDetailView: View {
             .frame(height: 15)
             .animation(.easeInOut(duration: 0.15), value: appState.currentRoomTypingUsers.isEmpty)
 
-            // Compose area
-            VStack(spacing: 0) {
-                if let reply = replyingTo {
-                    HStack(spacing: Spacing.sm) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(AppColor.accent)
-                            .frame(width: 3, height: 28)
-
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(reply.sender)
-                                .font(.caption)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(AppColor.accent)
-                            Text(reply.body)
-                                .font(.caption)
-                                .foregroundStyle(AppColor.textSecondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer()
-
-                        Button {
-                            replyingTo = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(AppColor.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.sm)
-                }
-
-                HStack(alignment: .bottom, spacing: Spacing.sm) {
-                    Button { attachFile() } label: {
-                        Image(systemName: "paperclip")
-                            .font(.body)
-                            .foregroundStyle(AppColor.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Attach file")
-
-                    let roomName = appState.rooms.first { $0.id == appState.selectedRoomId }?.displayName ?? "..."
-                    TextField("Message \(roomName)", text: composerText, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.messageBody)
-                        .lineLimit(1...8)
-                        .focused($isComposerFocused)
-                        // Wait a moment: focus set while the quick switcher is
-                        // still closing, or before this field is on screen
-                        // (the room just opened), is lost.
-                        .task(id: appState.wantsComposerFocus) {
-                            guard appState.wantsComposerFocus,
-                                  (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-                            isComposerFocused = true
-                            appState.wantsComposerFocus = false
-                        }
-                        .onSubmit {
-                            if let member = appState.highlightedMention {
-                                appState.pickMention(member)
-                                isComposerFocused = true
-                            } else {
-                                send()
-                            }
-                        }
-                        .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
-                            guard let member = appState.highlightedMention else { return .ignored }
-                            switch press.key {
-                            case .upArrow: appState.moveMentionHighlight(by: -1)
-                            case .downArrow: appState.moveMentionHighlight(by: 1)
-                            case .tab: appState.pickMention(member)
-                            default: appState.dismissMentionSuggestions()
-                            }
-                            return .handled
-                        }
-                        .task(id: appState.isTypingMention) {
-                            if appState.isTypingMention { await appState.loadMentionCandidates() }
-                        }
-                        .onChange(of: appState.composer.text) { oldValue, newValue in
-                            let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            if wasEmpty && !isEmpty {
-                                Task { await appState.sendTypingNotice(isTyping: true) }
-                            } else if !wasEmpty && isEmpty {
-                                Task { await appState.sendTypingNotice(isTyping: false) }
-                            }
-                        }
-
-                    let canSend = !appState.composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button { send() } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(canSend ? AppColor.accent : AppColor.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                }
-                .padding(.horizontal, Spacing.md)
-                .padding(.vertical, Spacing.sm)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.lg)
-                        .fill(AppColor.surfaceRaised)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.lg)
-                        .strokeBorder(AppColor.border, lineWidth: 1)
-                )
-                .padding(.horizontal, Spacing.md)
-                .padding(.bottom, Spacing.md)
-                .padding(.top, Spacing.sm)
-            }
+            ComposerView(place: .room, replyingTo: $replyingTo)
         }
         .sheet(isPresented: $showMembers) {
             if let roomId = appState.selectedRoomId {
@@ -274,7 +184,25 @@ struct RoomDetailView: View {
                     .environment(appState)
             }
         }
-        .alert("Leave Room", isPresented: $showLeaveConfirm) {
+        .sheet(isPresented: Binding(
+            get: { appState.jumpDate != nil },
+            set: { if !$0 { appState.jumpDate = nil } }
+        )) {
+            JumpToDateView(date: appState.jumpDate ?? Date())
+                .environment(appState)
+        }
+        .sheet(isPresented: Binding(
+            get: { appState.messageDetails != nil },
+            set: { if !$0 { appState.detailsEventId = nil } }
+        )) {
+            MessageDetailsView()
+                .environment(appState)
+        }
+        .sheet(isPresented: Bindable(appState).isShowingPins) {
+            PinnedMessagesView()
+                .environment(appState)
+        }
+        .alert("Leave Room", isPresented: Bindable(appState).isConfirmingLeave) {
             Button("Leave", role: .destructive) {
                 if let roomId = appState.selectedRoomId {
                     Task { await appState.leaveRoom(roomId: roomId) }
@@ -299,7 +227,14 @@ struct RoomDetailView: View {
         return MessageScrollView(
             lastItemId: visible.last?.itemId,
             lastItemIsOwn: visible.last.map { $0.sender == appState.loggedInUserId } ?? false,
-            loadOlder: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil
+            loadOlder: appState.hasMoreMessages ? { await appState.loadMoreMessages() } : nil,
+            history: appState.isShowingHistory ? .init(
+                loadNewer: appState.hasNewerMessages ? { await appState.loadNewerMessages() } : nil,
+                returnToLatest: { appState.returnToLatest() }
+            ) : nil,
+            target: appState.scrollTarget.flatMap { target in
+                visible.first { $0.eventId == target.eventId }.map { .init(itemId: $0.itemId, request: target) }
+            }
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 // Constant height, and kept once everything is loaded: a change
@@ -333,56 +268,7 @@ struct RoomDetailView: View {
                     .frame(height: 40)
                 }
 
-                ForEach(Array(visible.enumerated()), id: \.element.itemId) { index, message in
-                    if index == 0 {
-                        DateSeparator(timestamp: message.timestampMs)
-                    } else {
-                        let prevDate = Self.calendarDay(visible[index - 1].timestampMs)
-                        let thisDate = Self.calendarDay(message.timestampMs)
-                        if prevDate != thisDate {
-                            DateSeparator(timestamp: message.timestampMs)
-                        }
-                    }
-
-                    let isGrouped: Bool = {
-                        guard index > 0, index - 1 < visible.count else { return false }
-                        let prev = visible[index - 1]
-                        guard prev.sender == message.sender else { return false }
-                        // Group if within 5 minutes
-                        let gap = message.timestampMs > prev.timestampMs
-                            ? message.timestampMs - prev.timestampMs
-                            : 0
-                        if gap > 5 * 60 * 1000 { return false }
-                        // Don't group across day boundaries
-                        let prevDay = Self.calendarDay(prev.timestampMs)
-                        let thisDay = Self.calendarDay(message.timestampMs)
-                        return prevDay == thisDay
-                    }()
-
-                    BuiltWhenNear(message: message) {
-                        MessageBubble(
-                            message: message,
-                            isOwnMessage: message.sender == appState.loggedInUserId,
-                            isGrouped: isGrouped,
-                            repliedMessage: message.repliedToEventId.flatMap { replyId in
-                                visible.first { $0.eventId == replyId }
-                            },
-                            onReply: {
-                                replyingTo = message
-                            },
-                            onEdit: { newBody in
-                                Task { await appState.editMessage(eventId: message.eventId, newBody: newBody) }
-                            },
-                            onDelete: {
-                                Task { await appState.deleteMessage(eventId: message.eventId) }
-                            },
-                            onReact: { key in
-                                Task { await appState.toggleReaction(eventId: message.eventId, key: key) }
-                            }
-                        )
-                    }
-                    .messageRow(id: message.itemId)
-                }
+                MessageRows(messages: visible, place: .room) { replyingTo = $0 }
 
                 // Empty conversation state
                 if visible.isEmpty && !appState.hasMoreMessages {
@@ -407,78 +293,7 @@ struct RoomDetailView: View {
             // always-reserved typing row already provides separation below.
             .padding(.bottom, Spacing.xs)
         }
-    }
-
-    private func send() {
-        let reply = replyingTo
-        replyingTo = nil
-        appState.sendComposer(replyingTo: reply?.eventId)
-    }
-
-    private var composerText: Binding<String> {
-        Binding(get: { appState.composer.text }, set: { appState.composer.text = $0 })
-    }
-
-    private func attachFile() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowedContentTypes = [.image, .pdf, .data]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await appState.sendAttachment(fileURL: url) }
-    }
-}
-
-/// The people the "@name" being typed could mean.
-private struct MentionSuggestions: View {
-    @Environment(AppState.self) private var appState
-
-    var body: some View {
-        let suggestions = appState.mentionSuggestions
-        let highlightedId = appState.composer.highlightedId(in: suggestions)
-        if !suggestions.isEmpty {
-            VStack(spacing: Spacing.xxs) {
-                ForEach(suggestions, id: \.userId) { member in
-                    Button { pick(member) } label: { row(member, isHighlighted: member.userId == highlightedId) }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(member.userId == highlightedId ? .isSelected : [])
-                }
-            }
-            .padding(Spacing.xs)
-            .frame(width: 340)
-            .background(AppColor.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.lg))
-            .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(AppColor.border))
-            .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-        }
-    }
-
-    private func pick(_ member: RoomMemberInfo) {
-        appState.pickMention(member)
-        appState.wantsComposerFocus = true
-    }
-
-    private func row(_ member: RoomMemberInfo, isHighlighted: Bool) -> some View {
-        HStack(spacing: Spacing.sm) {
-            MemberAvatar(userId: member.userId, size: 22)
-            Text(member.shownName)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(AppColor.textPrimary)
-                .lineLimit(1)
-            Text(member.userId)
-                .font(.system(size: 11))
-                .foregroundStyle(AppColor.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Spacing.sm)
-        .frame(height: 32)
-        .background(
-            isHighlighted ? AppColor.accent.opacity(0.2) : .clear,
-            in: RoundedRectangle(cornerRadius: Radius.sm)
-        )
-        .contentShape(Rectangle())
+        .id(appState.timelineId)
     }
 }
 
@@ -544,6 +359,8 @@ struct MessageBubble: View {
     let isOwnMessage: Bool
     let isGrouped: Bool
     let repliedMessage: MessageInfo?
+    /// Where it's shown: the message that starts a thread is in both.
+    let place: ComposerPlace
     let onReply: () -> Void
     let onEdit: (String) -> Void
     let onDelete: () -> Void
@@ -602,24 +419,36 @@ struct MessageBubble: View {
                     }
                 }
 
-                if let replied = repliedMessage {
+                if message.repliedToEventId != nil {
                     HStack(spacing: Spacing.sm) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(AppColor.accent.opacity(0.6))
                             .frame(width: 3, height: 28)
 
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(replied.sender)
-                                .font(.caption2)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(AppColor.accent)
-                            Text(replied.body)
+                        if let replied = repliedMessage {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(replied.sender)
+                                    .font(.caption2)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(AppColor.accent)
+                                Text(replied.body)
+                                    .font(.caption2)
+                                    .foregroundStyle(AppColor.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            Text("In reply to an earlier message")
                                 .font(.caption2)
                                 .foregroundStyle(AppColor.textSecondary)
-                                .lineLimit(1)
                         }
                     }
                     .padding(.vertical, Spacing.xxs)
+                    .contentShape(Rectangle())
+                    .onTapGesture { jumpToRepliedMessage() }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { jumpToRepliedMessage() }
+                    .help("Go to this message")
                 }
 
                 if isEditing {
@@ -628,6 +457,7 @@ struct MessageBubble: View {
                             .textFieldStyle(.plain)
                             .font(.messageBody)
                             .lineLimit(1...5)
+                            .onExitCommand { isEditing = false }
                             .onSubmit {
                                 let text = editText
                                 isEditing = false
@@ -652,20 +482,35 @@ struct MessageBubble: View {
                     messageContent
                         .font(.messageBody)
                         .textSelection(.enabled)
+                    if let link = appState.linkToPreview(in: message), let roomId = appState.selectedRoomId {
+                        LinkPreviewView(url: link, roomId: roomId)
+                    }
                 }
 
                 if !message.reactions.isEmpty {
                     ReactionBar(
                         reactions: message.reactions,
                         currentUserId: appState.loggedInUserId ?? "",
-                        onToggle: onReact
+                        onToggle: onReact,
+                        onShowDetails: { appState.detailsEventId = message.eventId }
                     )
+                }
+
+                if place == .room, let thread = message.thread {
+                    ThreadSummaryButton(thread: thread) { openThread() }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.trailing, place == .room ? Layout.receiptGutter : 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottomTrailing) {
+            // In an older part of the room, they've all read further than this.
+            if place == .room, !message.readBy.isEmpty, !appState.isShowingHistory {
+                ReadReceiptsView(readBy: message.readBy) { appState.detailsEventId = message.eventId }
+            }
+        }
         .padding(.vertical, isGrouped ? Spacing.xxs : Spacing.xs)
         .padding(.horizontal, Spacing.xs)
         .contentShape(Rectangle())
@@ -673,8 +518,9 @@ struct MessageBubble: View {
             RoundedRectangle(cornerRadius: Radius.sm)
                 .fill(isHovered ? AppColor.surfaceHover : .clear)
         )
+        .background(JumpHighlight(eventId: message.eventId))
         .overlay(alignment: .topTrailing) {
-            if (isHovered || showReactionPicker) && !isEditing {
+            if (isHovered || showReactionPicker) && !isEditing && message.messageType != "deleted" {
                 actionToolbar
                     .padding(.trailing, Spacing.md)
                     .offset(y: -Spacing.sm)
@@ -707,6 +553,15 @@ struct MessageBubble: View {
         }
     }
 
+    private func openThread() {
+        Task { await appState.openThread(rootEventId: message.eventId) }
+    }
+
+    private func jumpToRepliedMessage() {
+        guard let eventId = message.repliedToEventId else { return }
+        Task { await appState.jumpToMessage(eventId: eventId, from: place) }
+    }
+
     private func report(andIgnore: Bool) {
         let reason = reportReason
         reportReason = ""
@@ -727,6 +582,15 @@ struct MessageBubble: View {
             .buttonStyle(.plain)
             .help("Reply")
 
+            if place == .room, !message.eventId.isEmpty {
+                Button { openThread() } label: {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help("Reply in thread")
+            }
+
             Button { showReactionPicker = true } label: {
                 Image(systemName: "face.smiling")
                     .font(.caption)
@@ -740,16 +604,40 @@ struct MessageBubble: View {
                 }
             }
 
-            if isOwnMessage {
-                Button {
-                    editText = message.body
-                    isEditing = true
-                } label: {
-                    Image(systemName: "pencil")
+            if !message.eventId.isEmpty {
+                Button { appState.detailsEventId = message.eventId } label: {
+                    Image(systemName: "info.circle")
                         .font(.caption)
                 }
                 .buttonStyle(.plain)
-                .help("Edit")
+                .help("Reactions and read receipts")
+            }
+
+            if appState.pins.canPin, !message.eventId.isEmpty {
+                let isPinned = appState.pins.contains(message.eventId)
+                Button {
+                    Task { await appState.setPinned(!isPinned, eventId: message.eventId) }
+                } label: {
+                    Image(systemName: isPinned ? "pin.slash" : "pin")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help(isPinned ? "Unpin" : "Pin")
+            }
+
+            if isOwnMessage {
+                // Editing a file would replace it with text.
+                if message.mediaSource == nil {
+                    Button {
+                        editText = message.editableText
+                        isEditing = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit")
+                }
 
                 Button { showDeleteConfirm = true } label: {
                     Image(systemName: "trash")
@@ -781,27 +669,32 @@ struct MessageBubble: View {
         switch message.messageType {
         case "image":
             MediaImageView(message: message)
+        case "sticker":
+            StickerView(message: message)
         case "file":
             MediaFileView(message: message)
         case "video":
             Label(message.body, systemImage: "film")
                 .foregroundStyle(.secondary)
-        case "audio":
-            Label(message.body, systemImage: "waveform")
-                .foregroundStyle(.secondary)
+        case "audio", "voice":
+            if let audio = message.audio { AudioMessageView(message: message, audio: audio) }
         case "location":
             Label(message.body, systemImage: "location")
                 .foregroundStyle(.secondary)
+        case "deleted":
+            Text(message.body)
+                .italic()
+                .foregroundStyle(AppColor.textTertiary)
         case "emote":
             if let attributed {
-                Text("* \(senderName) ") + Text(attributed)
+                FormattedText(content: attributed, prefix: "* \(senderName) ")
             } else {
                 Text("* \(senderName) \(message.body)")
                     .italic()
             }
         default:
             if let attributed {
-                Text(attributed)
+                FormattedText(content: attributed)
             } else {
                 Text(message.body)
             }
@@ -826,16 +719,21 @@ struct MessageBubble: View {
 
 // MARK: - Date Separator
 
-private struct DateSeparator: View {
+struct DateSeparator: View {
     let timestamp: UInt64
+    let pickDate: () -> Void
 
     var body: some View {
         HStack(spacing: Spacing.md) {
             line
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(AppColor.textTertiary)
-                .layoutPriority(1)
+            Button(action: pickDate) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppColor.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Jump to a date")
+            .layoutPriority(1)
             line
         }
         .padding(.vertical, Spacing.md)
@@ -871,29 +769,20 @@ private struct ReactionBar: View {
     let currentUserId: String
     let onToggle: (String) -> Void
 
-    private var grouped: [(key: String, count: Int, userReacted: Bool)] {
-        var dict: [String: (count: Int, userReacted: Bool)] = [:]
-        for r in reactions {
-            var entry = dict[r.key, default: (count: 0, userReacted: false)]
-            entry.count += 1
-            if r.sender == currentUserId { entry.userReacted = true }
-            dict[r.key] = entry
-        }
-        return dict.map { (key: $0.key, count: $0.value.count, userReacted: $0.value.userReacted) }
-            .sorted { $0.key < $1.key }
-    }
+    let onShowDetails: () -> Void
+    @Environment(AppState.self) private var appState
 
     var body: some View {
-        HStack(spacing: Spacing.xs) {
-            ForEach(grouped, id: \.key) { group in
+        FlowLayout(spacing: Spacing.xs) {
+            ForEach(MessageDetails.group(reactions, hidden: appState.ignoredUsers)) { group in
+                let userReacted = group.senders.contains(currentUserId)
                 Button {
                     onToggle(group.key)
                 } label: {
                     HStack(spacing: Spacing.xxs) {
-                        Text(group.key)
-                            .font(.system(size: 13))
-                        if group.count > 1 {
-                            Text("\(group.count)")
+                        ReactionKey(key: group.key, size: 13)
+                        if group.senders.count > 1 {
+                            Text("\(group.senders.count)")
                                 .font(.system(size: 11))
                                 .foregroundStyle(AppColor.textSecondary)
                         }
@@ -902,52 +791,18 @@ private struct ReactionBar: View {
                     .padding(.vertical, Spacing.xxs)
                     .background(
                         Capsule()
-                            .fill(group.userReacted
-                                  ? AppColor.accent.opacity(0.15)
-                                  : AppColor.surfaceHover)
+                            .fill(userReacted ? AppColor.accent.opacity(0.15) : AppColor.surfaceHover)
                     )
                     .overlay(
                         Capsule()
-                            .strokeBorder(group.userReacted ? AppColor.accent.opacity(0.4) : AppColor.borderSubtle, lineWidth: 1)
+                            .strokeBorder(userReacted ? AppColor.accent.opacity(0.4) : AppColor.borderSubtle, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
+                .help(group.senders.map { $0 == currentUserId ? "You" : appState.shownName(for: $0) }.formatted(.list(type: .and)))
+                .contextMenu { Button("Who Reacted…", action: onShowDetails) }
             }
         }
-    }
-}
-
-private struct ReactionPicker: View {
-    let onPick: (String) -> Void
-
-    private let commonEmoji = [
-        "\u{1f44d}", "\u{1f44e}", "\u{2764}\u{fe0f}", "\u{1f602}",
-        "\u{1f60d}", "\u{1f914}", "\u{1f389}", "\u{1f44f}",
-        "\u{1f525}", "\u{1f440}", "\u{2705}", "\u{274c}",
-    ]
-
-    var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(36)), count: 4), spacing: 4) {
-            ForEach(commonEmoji, id: \.self) { emoji in
-                Button {
-                    onPick(emoji)
-                } label: {
-                    Text(emoji)
-                        .font(.title2)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(8)
-    }
-}
-
-// MARK: - Helpers
-
-extension RoomDetailView {
-    static func calendarDay(_ timestampMs: UInt64) -> DateComponents {
-        let date = Date(timeIntervalSince1970: Double(timestampMs) / 1000.0)
-        return Calendar.current.dateComponents([.year, .month, .day], from: date)
     }
 }
 

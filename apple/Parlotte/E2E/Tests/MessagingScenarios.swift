@@ -80,6 +80,12 @@ struct MessagingScenarios {
                 try await settlesAtBottom(alice)
             }
 
+            // It stays there when the list gets less room.
+            try await alice.cmd("composer", ["text": "one\ntwo\nthree\nfour"])
+            try await settlesAtBottom(alice)
+            try await alice.cmd("composer", ["text": ""])
+            try await settlesAtBottom(alice)
+
             // At the bottom, the list follows incoming messages.
             try await bob.cmd("send_message", ["body": "follow \(long)"])
             try await alice.wait("messages.-1.body", "contains", "follow")
@@ -158,7 +164,9 @@ struct MessagingScenarios {
             let moved = try #require(last["fromBottom"]) - (try #require(first["fromBottom"]))
             let sent = try #require(last["sent"])
             let (top, slowest) = (samples.compactMap { $0["fromTop"] }.min() ?? -1, zip(samples, samples.dropFirst()).map { $1["ms"]! - $0["ms"]! }.max() ?? -1)
-            try #require(abs(sent - moved) <= 2, "sent \(sent), moved \(moved), closest to top \(top), slowest frame \(slowest) ms")
+            let strays = zip(samples, samples.dropFirst()).filter { $1["sent"]! - $0["sent"]! != $1["fromBottom"]! - $0["fromBottom"]! }
+                .map { "\($0) then \($1)" }.joined(separator: "\n")
+            try #require(abs(sent - moved) <= 2, "sent \(sent), moved \(moved), closest to top \(top), slowest frame \(slowest) ms\n\(strays)")
         }
     }
 
@@ -189,6 +197,136 @@ struct MessagingScenarios {
         }
     }
 
+    @Test("Jumping to an old message or a date shows it, and the way back leads to the latest")
+    func jump() async throws {
+        try await E2EWorld.run("jump") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Archive", owner: alice, member: bob)
+            let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
+            var fifth = ""
+            for i in 1...160 {
+                try await alice.cmd("send_message", ["room": room, "body": i % 4 == 0 ? "\(i) \(long)" : "message \(i)"])
+                guard i == 5 else { continue }
+                try await bob.wait("messages.-1.body", "eq", "message 5")
+                fifth = try #require(try await bob.string("messages.-1.eventId"))
+            }
+            // Alice's reply arrives last, about something far up.
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+            try await alice.cmd("jump_to", ["event": fifth])
+            try await alice.cmd("reply", ["event": fifth, "body": "remember this?"])
+            try await alice.wait("messages.-1.body", "eq", "remember this?")
+            try await alice.wait("isShowingHistory", "eq", false)
+            try await bob.wait("messages.-1.body", "eq", "remember this?", timeout: 30)
+
+            // Relaunched, bob has only the latest messages at hand.
+            try await bob.restart()
+            try await bob.wait("rooms.*.id", "contains", room)
+            try await bob.open(room)
+            try await bob.wait("messages.-1.repliedToEventId", "eq", fifth)
+            try #require(!(try await bob.strings("messages.*.eventId").contains(fifth)))
+
+            try await bob.cmd("jump_to", ["event": fifth])
+            try await bob.wait("isShowingHistory", "eq", true)
+            try await bob.wait("messages.*.eventId", "contains", fifth)
+            try await staysOnScreen(fifth, in: bob)
+
+            // From there everything newer loads too, ending at the latest.
+            try await eventually("the newer messages to load") {
+                try await scroll(bob, to: "bottom")
+                return try await bob.string("messages.-1.body") == "remember this?"
+            }
+            try await bob.wait("isShowingHistory", "eq", false)
+            try await settlesAtBottom(bob)
+
+            // The first message of the day; then a new message brings bob back.
+            try await bob.cmd("jump_to", ["date": E2EWorld.today()])
+            try await bob.wait("messages.*.body", "contains", "message 1")
+            let first = try #require(try await bob.strings("messages.*.eventId").first)
+            try await staysOnScreen(first, in: bob)
+            try await bob.cmd("send_message", ["body": "found it"])
+            try await alice.wait("messages.-1.body", "eq", "found it")
+            try await bob.wait("messages.-1.body", "eq", "found it")
+            try await settlesAtBottom(bob)
+        }
+    }
+
+    @Test("Pinned messages are shared, follow edits, lead to the message, and go when unpinned or deleted")
+    func pins() async throws {
+        try await E2EWorld.run("pins") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Notices", owner: alice, member: bob)
+            try await alice.cmd("send_message", ["room": room, "body": "wifi: tulip"])
+            try await alice.cmd("send_message", ["room": room, "body": "lunch at 1"])
+            try await alice.wait("pins.canPin", "eq", true)
+            try await alice.cmd("pin", ["match": "wifi"])
+            try await alice.cmd("pin", ["match": "lunch"])
+            try await bob.wait("pins.messages.*.body", "eq", ["wifi: tulip", "lunch at 1"])
+            // An ordinary member can't pin.
+            try #require(try await bob.bool("pins.canPin") == false)
+
+            try await alice.cmd("edit", ["match": "wifi", "body": "wifi: orchid"])
+            try await bob.wait("pins.messages.*.body", "contains", "wifi: orchid")
+
+            // Bob gets there from a list that no longer has the message.
+            let long = Array(repeating: "lorem ipsum dolor sit amet", count: 30).joined(separator: " ")
+            for i in 1...60 { try await alice.cmd("send_message", ["room": room, "body": "\(i) \(long)"]) }
+            try await bob.wait("messages.-1.body", "contains", "60 ", timeout: 30)
+            try await bob.restart()
+            try await bob.wait("rooms.*.id", "contains", room)
+            try await bob.open(room)
+            try await bob.wait("pins.messages.#", "eq", 2)
+            _ = try await bob.cmd("open_pin")
+            let wifi = try #require(try await bob.cmd("open_pin")["eventId"] as? String)
+            try await bob.wait("messages.*.eventId", "contains", wifi)
+            try await staysOnScreen(wifi, in: bob)
+
+            try await alice.cmd("jump_to", ["event": wifi])
+            // Two changes at once: neither undoes the other.
+            let last = try #require(try await alice.string("messages.-1.eventId"))
+            async let pinning = alice.cmd("pin", ["event": last])
+            async let unpinning = alice.cmd("pin", ["event": wifi, "pinned": false])
+            _ = try await (pinning, unpinning)
+            try await bob.wait("pins.messages.*.eventId", "not_contains", wifi)
+            try await bob.wait("pins.messages.*.eventId", "contains", last)
+            try await alice.cmd("pin", ["event": last, "pinned": false])
+            try await bob.wait("pins.messages.*.body", "eq", ["lunch at 1"])
+            try await alice.cmd("delete", ["match": "lunch"])
+            try await bob.wait("pins.messages.#", "eq", 0)
+        }
+    }
+
+    @Test("Everyone sees who read up to where, and who reacted")
+    func receiptsAndReactions() async throws {
+        try await E2EWorld.run("receipts and reactions") { w in
+            let (alice, bob) = try await w.pair()
+            let (aliceId, bobId) = (alice.user.userId, bob.user.userId)
+            let room = try await w.sharedRoom("Seen", owner: alice, member: bob)
+            for body in ["one", "two"] { try await alice.cmd("send_message", ["room": room, "body": body]) }
+            try await bob.wait("messages.-1.body", "eq", "two")
+
+            // Not looking: nothing is marked as read, not even once more
+            // arrives, until the app has the focus.
+            try await Task.sleep(for: .milliseconds(500))
+            try #require(try await alice.state("messages.*.readBy") as? [[String]] == [[], []])
+            try await bob.cmd("set_active")
+            try await alice.wait("messages.*.readBy", "eq", [[], [bobId]])
+
+            // Something that isn't displayed takes the receipt further.
+            try await alice.cmd("set_room_topic", ["room": room, "topic": "new"])
+            try await alice.cmd("send_message", ["room": room, "body": "three"])
+            try await alice.wait("messages.*.readBy", "eq", [[], [], [bobId]])
+
+            try await alice.cmd("react", ["match": "one", "key": "🎉"])
+            try await bob.wait("messages.0.reactions.*.key", "eq", ["🎉"])
+            try await bob.cmd("react", ["match": "one", "key": "🎉"])
+            try await alice.cmd("details", ["match": "one"])
+            try await alice.wait("details.readers", "eq", [bobId])
+            try await alice.wait("details.reactions.0.senders.#", "eq", 2)
+            let senders = try await alice.strings("details.reactions.0.senders")
+            try #require(Set(senders) == [aliceId, bobId])
+        }
+    }
+
     private func flickMovesOnlyWithTheFingers(_ app: E2EApp) async throws {
         let samples = try #require(try await app.cmd("flick")["samples"] as? [[String: Int]])
         let start = try #require(samples.first?["fromBottom"])
@@ -196,12 +334,15 @@ struct MessagingScenarios {
             let moved = try #require(sample["fromBottom"]) - start
             let sent = try #require(sample["sent"])
             // The list may trail the fingers by a few 40 pt frames.
-            try #require((-2...200).contains(sent - moved), "sent \(sent), moved \(moved)")
+            let positions = samples.prefix { $0["ms"]! <= sample["ms"]! + 100 }.suffix(20)
+                .map { "\($0["ms"]!) ms: sent \($0["sent"]!), \($0["fromBottom"]!) from bottom, \($0["fromTop"]!) from top" }
+            try #require((-2...200).contains(sent - moved), "sent \(sent), moved \(moved)\n\(positions.joined(separator: "\n"))")
         }
         let end = try #require(samples.last)
         try #require(abs(try #require(end["sent"]) - (try #require(end["fromBottom"]) - start)) <= 2)
     }
 
+    @discardableResult
     private func scroll(_ app: E2EApp, to: String? = nil) async throws -> (fromBottom: Int, scrollable: Int) {
         let r = try await app.cmd("scroll", to.map { ["to": $0] } ?? [:])
         return (try #require(r["fromBottom"] as? Int), try #require(r["scrollable"] as? Int))
@@ -209,8 +350,8 @@ struct MessagingScenarios {
 
     /// At the bottom of a list that does scroll — and still there after the
     /// layout passes that follow.
-    private func settlesAtBottom(_ app: E2EApp) async throws {
-        try await eventually("the message list to be at the bottom") {
+    private func settlesAtBottom(_ app: E2EApp, line: Int = #line) async throws {
+        try await eventually("the message list to be at the bottom (line \(line))") {
             let first = try await scroll(app)
             guard first.scrollable > 0, abs(first.fromBottom) <= 2 else { return false }
             try await Task.sleep(for: .milliseconds(400))

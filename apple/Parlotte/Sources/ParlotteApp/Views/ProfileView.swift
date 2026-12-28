@@ -205,6 +205,23 @@ struct ProfileView: View {
                 .font(.messageBody)
             }
 
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                Text("Link previews")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppColor.textTertiary)
+                    .textCase(.uppercase)
+
+                Toggle("Show previews of links", isOn: Binding(
+                    get: { appState.linkPreviewsEnabled },
+                    set: { appState.linkPreviewsEnabled = $0 }
+                ))
+                .font(.messageBody)
+                Text("Your homeserver loads the pages, so it learns which links you see. Never in encrypted rooms.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppColor.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if appState.isUpdatingProfile {
                 ProgressView()
                     .controlSize(.small)

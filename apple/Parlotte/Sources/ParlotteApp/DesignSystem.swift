@@ -127,5 +127,6 @@ enum Layout {
     static let sidebarWidth: CGFloat = 280
     static let avatarGutter: CGFloat = 12   // space between avatar and text column
     static let messageIndent: CGFloat = AvatarSize.message + avatarGutter  // grouped msg left indent
+    static let receiptGutter: CGFloat = 48  // right of each message, for the avatars of who read it
     static let roomRowHeight: CGFloat = 56
 }

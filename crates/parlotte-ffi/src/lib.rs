@@ -22,13 +22,166 @@ pub fn init_logging(level: String) {
         .try_init();
 }
 
+/// An emoji and what it's called.
+#[derive(uniffi::Record)]
+pub struct EmojiEntry {
+    pub emoji: String,
+    /// Such as "tada", without the colons; the usual one first.
+    pub shortcodes: Vec<String>,
+    pub group: EmojiGroup,
+}
+
+/// In the order of the Unicode standard.
+#[derive(uniffi::Enum)]
+pub enum EmojiGroup {
+    SmileysAndEmotion,
+    PeopleAndBody,
+    AnimalsAndNature,
+    FoodAndDrink,
+    TravelAndPlaces,
+    Activities,
+    Objects,
+    Symbols,
+    Flags,
+}
+
+impl From<parlotte_core::EmojiGroup> for EmojiGroup {
+    fn from(group: parlotte_core::EmojiGroup) -> Self {
+        use parlotte_core::EmojiGroup as G;
+        match group {
+            G::SmileysAndEmotion => Self::SmileysAndEmotion,
+            G::PeopleAndBody => Self::PeopleAndBody,
+            G::AnimalsAndNature => Self::AnimalsAndNature,
+            G::FoodAndDrink => Self::FoodAndDrink,
+            G::TravelAndPlaces => Self::TravelAndPlaces,
+            G::Activities => Self::Activities,
+            G::Objects => Self::Objects,
+            G::Symbols => Self::Symbols,
+            G::Flags => Self::Flags,
+        }
+    }
+}
+
+/// Every emoji that has a shortcode, in the order of the Unicode standard.
+#[uniffi::export]
+pub fn all_emoji() -> Vec<EmojiEntry> {
+    parlotte_core::all_emoji()
+        .into_iter()
+        .map(|e| EmojiEntry {
+            emoji: e.emoji,
+            shortcodes: e.shortcodes,
+            group: e.group.into(),
+        })
+        .collect()
+}
+
+/// What Apple's frameworks need to play a message's audio.
+#[uniffi::export]
+pub fn playable_audio(data: Vec<u8>) -> Result<Vec<u8>, ParlotteError> {
+    Ok(parlotte_core::playable_audio(data)?)
+}
+
+/// A web page's own summary of itself.
+#[derive(uniffi::Record)]
+pub struct UrlPreview {
+    pub title: String,
+    pub description: Option<String>,
+    /// mxc:// URI of a picture.
+    pub image: Option<String>,
+}
+
+/// Custom emoji and stickers that belong together.
+#[derive(uniffi::Record)]
+pub struct ImagePack {
+    pub id: String,
+    pub name: String,
+    pub images: Vec<PackImage>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PackImage {
+    /// Its name, as in ":name:".
+    pub shortcode: String,
+    /// Describes what's on it.
+    pub body: Option<String>,
+    /// mxc:// URI.
+    pub url: String,
+    /// For use within text.
+    pub is_emoticon: bool,
+    pub is_sticker: bool,
+    /// Its size and type, as the JSON that is sent along with a sticker.
+    pub info: Option<String>,
+}
+
+impl From<CorePackImage> for PackImage {
+    fn from(i: CorePackImage) -> Self {
+        Self {
+            shortcode: i.shortcode,
+            body: i.body,
+            url: i.url,
+            is_emoticon: i.is_emoticon,
+            is_sticker: i.is_sticker,
+            info: i.info,
+        }
+    }
+}
+
+impl From<PackImage> for CorePackImage {
+    fn from(i: PackImage) -> Self {
+        Self {
+            shortcode: i.shortcode,
+            body: i.body,
+            url: i.url,
+            is_emoticon: i.is_emoticon,
+            is_sticker: i.is_sticker,
+            info: i.info,
+        }
+    }
+}
+
+fn core_images(images: Vec<PackImage>) -> Vec<CorePackImage> {
+    images.into_iter().map(Into::into).collect()
+}
+
+/// A message that matches a search.
+#[derive(uniffi::Record)]
+pub struct SearchResult {
+    pub event_id: String,
+    pub room_id: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub body: String,
+    pub timestamp_ms: u64,
+}
+
+/// How much of a room's history can be searched.
+#[derive(uniffi::Record)]
+pub struct SearchCoverage {
+    /// Everything since this time; nil if only what happened to be loaded.
+    pub since_ms: Option<u64>,
+    /// The whole history.
+    pub is_complete: bool,
+    /// Some messages can't be found because they can't be decrypted (yet).
+    pub has_undecrypted: bool,
+}
+
+impl From<parlotte_core::SearchCoverage> for SearchCoverage {
+    fn from(c: parlotte_core::SearchCoverage) -> Self {
+        Self {
+            since_ms: c.since_ms,
+            is_complete: c.is_complete,
+            has_undecrypted: c.has_undecrypted,
+        }
+    }
+}
+
 use parlotte_core::{
     EmojiInfo as CoreEmojiInfo, LoginMethods as CoreLoginMethods,
     MatrixSessionData as CoreMatrixSessionData, MessageBatch as CoreMessageBatch,
     MessageInfo as CoreMessageInfo, OidcSessionData as CoreOidcSessionData,
-    ParlotteClient as CoreClient, ParlotteError as CoreError, PublicRoomInfo as CorePublicRoomInfo,
-    PublicRoomsPage as CorePublicRoomsPage, ReactionInfo as CoreReactionInfo,
-    RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
+    PackImage as CorePackImage, ParlotteClient as CoreClient, ParlotteError as CoreError,
+    PublicRoomInfo as CorePublicRoomInfo, PublicRoomsPage as CorePublicRoomsPage,
+    ReactionInfo as CoreReactionInfo, RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
     RoomMemberInfo as CoreRoomMemberInfo, RoomNotificationMode as CoreRoomNotificationMode,
     SessionChangeEvent as CoreSessionChangeEvent, SessionInfo as CoreSessionInfo,
     SsoProvider as CoreSsoProvider, UserProfile as CoreUserProfile,
@@ -97,6 +250,8 @@ pub struct RoomInfo {
     /// What this room notifies about. `None` for invites.
     #[uniffi(default = None)]
     pub notification_mode: Option<RoomNotificationMode>,
+    #[uniffi(default = [])]
+    pub pinned_event_ids: Vec<String>,
 }
 
 impl From<CoreRoomInfo> for RoomInfo {
@@ -112,6 +267,7 @@ impl From<CoreRoomInfo> for RoomInfo {
             unread_count: r.unread_count,
             last_activity_ts: r.last_activity_ts,
             notification_mode: r.notification_mode.map(Into::into),
+            pinned_event_ids: r.pinned_event_ids,
         }
     }
 }
@@ -161,6 +317,13 @@ impl From<CoreReactionInfo> for ReactionInfo {
     }
 }
 
+/// Up to where someone has read.
+#[derive(uniffi::Record)]
+pub struct ReadReceipt {
+    pub user_id: String,
+    pub timestamp_ms: Option<u64>,
+}
+
 #[derive(uniffi::Record)]
 pub struct MessageInfo {
     pub item_id: String,
@@ -179,6 +342,32 @@ pub struct MessageInfo {
     pub media_height: Option<u32>,
     pub media_size: Option<u64>,
     pub reactions: Vec<ReactionInfo>,
+    /// The people for whom this is the latest message they've read.
+    #[uniffi(default = [])]
+    pub read_by: Vec<ReadReceipt>,
+    /// The replies to this message in a thread of its own.
+    #[uniffi(default = None)]
+    pub thread: Option<ThreadInfo>,
+    /// For "audio" and "voice" messages.
+    #[uniffi(default = None)]
+    pub audio: Option<AudioInfo>,
+}
+
+/// What a message says about the sound it carries.
+#[derive(uniffi::Record)]
+pub struct AudioInfo {
+    pub duration_ms: Option<u64>,
+    /// Levels from 0 to 1 to draw; empty if it has none.
+    pub waveform: Vec<f32>,
+}
+
+/// What a message shows of the thread it started.
+#[derive(uniffi::Record)]
+pub struct ThreadInfo {
+    pub reply_count: u32,
+    /// Who wrote the latest reply, and what; if it's known.
+    pub latest_sender: Option<String>,
+    pub latest_body: Option<String>,
 }
 
 impl From<CoreMessageInfo> for MessageInfo {
@@ -200,8 +389,31 @@ impl From<CoreMessageInfo> for MessageInfo {
             media_height: m.media_height,
             media_size: m.media_size,
             reactions: m.reactions.into_iter().map(Into::into).collect(),
+            read_by: m
+                .read_by
+                .into_iter()
+                .map(|r| ReadReceipt {
+                    user_id: r.user_id,
+                    timestamp_ms: r.timestamp_ms,
+                })
+                .collect(),
+            thread: m.thread.map(|t| ThreadInfo {
+                reply_count: t.reply_count,
+                latest_sender: t.latest_sender,
+                latest_body: t.latest_body,
+            }),
+            audio: m.audio.map(|a| AudioInfo {
+                duration_ms: a.duration_ms,
+                waveform: a.waveform,
+            }),
         }
     }
+}
+
+#[derive(uniffi::Record)]
+pub struct EventAtTime {
+    pub event_id: String,
+    pub timestamp_ms: u64,
 }
 
 #[derive(uniffi::Record)]
@@ -713,8 +925,43 @@ impl ParlotteClientFFI {
         Ok(self.inner.invite_user(&room_id, &user_id)?)
     }
 
-    pub fn join_room(&self, room_id: String) -> Result<(), ParlotteError> {
-        Ok(self.inner.join_room(&room_id)?)
+    /// Search the messages this device knows, newest first; in all rooms if
+    /// `room_id` is nil.
+    pub fn search_messages(
+        &self,
+        query: String,
+        room_id: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<SearchResult>, ParlotteError> {
+        let found = self
+            .inner
+            .search_messages(&query, room_id.as_deref(), limit as usize)?;
+        Ok(found
+            .into_iter()
+            .map(|r| SearchResult {
+                event_id: r.event_id,
+                room_id: r.room_id,
+                sender: r.sender,
+                sender_name: r.sender_name,
+                body: r.body,
+                timestamp_ms: r.timestamp_ms,
+            })
+            .collect())
+    }
+
+    /// How much of a room's history `search_messages` covers.
+    pub fn search_coverage(&self, room_id: String) -> Result<SearchCoverage, ParlotteError> {
+        Ok(self.inner.search_coverage(&room_id)?.into())
+    }
+
+    /// Extend `search_messages` to the next page of a room's history.
+    pub fn search_older_messages(&self, room_id: String) -> Result<SearchCoverage, ParlotteError> {
+        Ok(self.inner.search_older_messages(&room_id)?.into())
+    }
+
+    /// Join a room by its ID or alias. Returns its ID.
+    pub fn join_room(&self, room: String) -> Result<String, ParlotteError> {
+        Ok(self.inner.join_room(&room)?)
     }
 
     pub fn leave_room(&self, room_id: String) -> Result<(), ParlotteError> {
@@ -782,22 +1029,73 @@ impl ParlotteClientFFI {
         Ok(self.inner.send_typing_notice(&room_id, is_typing)?)
     }
 
+    /// `recording`: Opus in a CAF file.
+    pub fn send_voice_message(
+        &self,
+        room_id: String,
+        thread: Option<String>,
+        in_reply_to: Option<String>,
+        recording: Vec<u8>,
+        duration_ms: u64,
+        waveform: Vec<f32>,
+    ) -> Result<String, ParlotteError> {
+        Ok(self.inner.send_voice_message(
+            &room_id,
+            thread.as_deref(),
+            in_reply_to.as_deref(),
+            &recording,
+            duration_ms,
+            &waveform,
+        )?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn send_attachment(
         &self,
         room_id: String,
+        thread: Option<String>,
         filename: String,
         mime_type: String,
         data: Vec<u8>,
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<String, ParlotteError> {
-        Ok(self
-            .inner
-            .send_attachment(&room_id, &filename, &mime_type, data, width, height)?)
+        Ok(self.inner.send_attachment(
+            &room_id,
+            thread.as_deref(),
+            &filename,
+            &mime_type,
+            data,
+            width,
+            height,
+        )?)
     }
 
     pub fn download_media(&self, mxc_uri: String) -> Result<Vec<u8>, ParlotteError> {
         Ok(self.inner.download_media(&mxc_uri)?)
+    }
+
+    pub fn download_thumbnail(
+        &self,
+        mxc_uri: String,
+        pixels: u32,
+    ) -> Result<Vec<u8>, ParlotteError> {
+        Ok(self.inner.download_thumbnail(&mxc_uri, pixels)?)
+    }
+
+    /// Ask the homeserver about a link in a room; nil if there is nothing to
+    /// show. Refused in encrypted rooms.
+    pub fn url_preview(
+        &self,
+        room_id: String,
+        url: String,
+    ) -> Result<Option<UrlPreview>, ParlotteError> {
+        let preview = self.inner.url_preview(&room_id, &url)?;
+        Ok(preview.map(|p| UrlPreview {
+            title: p.title,
+            description: p.description,
+            image: p.image,
+        }))
     }
 
     pub fn edit_message(
@@ -805,8 +1103,11 @@ impl ParlotteClientFFI {
         room_id: String,
         event_id: String,
         new_body: String,
+        images: Vec<PackImage>,
     ) -> Result<(), ParlotteError> {
-        Ok(self.inner.edit_message(&room_id, &event_id, &new_body)?)
+        Ok(self
+            .inner
+            .edit_message(&room_id, &event_id, &new_body, &core_images(images))?)
     }
 
     pub fn redact_message(&self, room_id: String, event_id: String) -> Result<(), ParlotteError> {
@@ -962,38 +1263,167 @@ impl ParlotteClientFFI {
         Ok(self.inner.paginate_timeline_back(&room_id, num_events)?)
     }
 
+    pub fn start_timeline_at(
+        &self,
+        room_id: String,
+        event_id: String,
+        listener: Box<dyn ParlotteTimelineListener>,
+    ) -> Result<Option<String>, ParlotteError> {
+        let bridge = Arc::new(TimelineListenerBridge { inner: listener });
+        Ok(self.inner.start_timeline_at(&room_id, &event_id, bridge)?)
+    }
+
+    pub fn start_thread(
+        &self,
+        room_id: String,
+        root_event_id: String,
+        listener: Box<dyn ParlotteTimelineListener>,
+    ) -> Result<(), ParlotteError> {
+        let bridge = Arc::new(TimelineListenerBridge { inner: listener });
+        Ok(self.inner.start_thread(&room_id, &root_event_id, bridge)?)
+    }
+
+    pub fn stop_thread(&self) {
+        self.inner.stop_thread();
+    }
+
+    pub fn paginate_thread_back(
+        &self,
+        room_id: String,
+        root_event_id: String,
+        num_events: u16,
+    ) -> Result<bool, ParlotteError> {
+        Ok(self
+            .inner
+            .paginate_thread_back(&room_id, &root_event_id, num_events)?)
+    }
+
+    pub fn latest_message_id(&self, room_id: String) -> Result<Option<String>, ParlotteError> {
+        Ok(self.inner.latest_message_id(&room_id)?)
+    }
+
+    pub fn paginate_timeline_forward(
+        &self,
+        room_id: String,
+        num_events: u16,
+    ) -> Result<bool, ParlotteError> {
+        Ok(self.inner.paginate_timeline_forward(&room_id, num_events)?)
+    }
+
+    pub fn start_pinned_timeline(
+        &self,
+        room_id: String,
+        listener: Box<dyn ParlotteTimelineListener>,
+    ) -> Result<(), ParlotteError> {
+        let bridge = Arc::new(TimelineListenerBridge { inner: listener });
+        Ok(self.inner.start_pinned_timeline(&room_id, bridge)?)
+    }
+
+    pub fn set_message_pinned(
+        &self,
+        room_id: String,
+        event_id: String,
+        pinned: bool,
+    ) -> Result<(), ParlotteError> {
+        Ok(self.inner.set_message_pinned(&room_id, &event_id, pinned)?)
+    }
+
+    pub fn can_pin_messages(&self, room_id: String) -> Result<bool, ParlotteError> {
+        Ok(self.inner.can_pin_messages(&room_id)?)
+    }
+
+    pub fn event_at_time(
+        &self,
+        room_id: String,
+        timestamp_ms: u64,
+    ) -> Result<Option<EventAtTime>, ParlotteError> {
+        let found = self.inner.event_at_time(&room_id, timestamp_ms)?;
+        Ok(found.map(|e| EventAtTime {
+            event_id: e.event_id,
+            timestamp_ms: e.timestamp_ms,
+        }))
+    }
+
     pub fn timeline_send_message(
         &self,
         room_id: String,
+        thread: Option<String>,
         body: String,
+        is_emote: bool,
         mentions: Vec<String>,
+        images: Vec<PackImage>,
     ) -> Result<(), ParlotteError> {
-        Ok(self
-            .inner
-            .timeline_send_message(&room_id, &body, &mentions)?)
+        Ok(self.inner.timeline_send_message(
+            &room_id,
+            thread.as_deref(),
+            &body,
+            is_emote,
+            &mentions,
+            &core_images(images),
+        )?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn timeline_send_reply(
         &self,
         room_id: String,
+        thread: Option<String>,
         in_reply_to: String,
         body: String,
+        is_emote: bool,
         mentions: Vec<String>,
+        images: Vec<PackImage>,
     ) -> Result<(), ParlotteError> {
-        Ok(self
-            .inner
-            .timeline_send_reply(&room_id, &in_reply_to, &body, &mentions)?)
+        Ok(self.inner.timeline_send_reply(
+            &room_id,
+            thread.as_deref(),
+            &in_reply_to,
+            &body,
+            is_emote,
+            &mentions,
+            &core_images(images),
+        )?)
+    }
+
+    pub fn timeline_send_sticker(
+        &self,
+        room_id: String,
+        thread: Option<String>,
+        in_reply_to: Option<String>,
+        image: PackImage,
+    ) -> Result<(), ParlotteError> {
+        Ok(self.inner.timeline_send_sticker(
+            &room_id,
+            thread.as_deref(),
+            in_reply_to.as_deref(),
+            &image.into(),
+        )?)
+    }
+
+    pub fn image_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ParlotteError> {
+        let packs = self.inner.image_packs(&room_id)?.into_iter();
+        Ok(packs
+            .map(|pack| ImagePack {
+                id: pack.id,
+                name: pack.name,
+                images: pack.images.into_iter().map(Into::into).collect(),
+            })
+            .collect())
     }
 
     pub fn timeline_toggle_reaction(
         &self,
         room_id: String,
+        thread: Option<String>,
         target_event_id: String,
         key: String,
     ) -> Result<(), ParlotteError> {
-        Ok(self
-            .inner
-            .timeline_toggle_reaction(&room_id, &target_event_id, &key)?)
+        Ok(self.inner.timeline_toggle_reaction(
+            &room_id,
+            thread.as_deref(),
+            &target_event_id,
+            &key,
+        )?)
     }
 
     pub fn recovery_state(&self) -> RecoveryState {

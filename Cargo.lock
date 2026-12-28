@@ -2830,11 +2830,13 @@ dependencies = [
 name = "parlotte-core"
 version = "0.1.0"
 dependencies = [
+ "emojis",
  "futures-util",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-ui",
  "mime",
+ "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

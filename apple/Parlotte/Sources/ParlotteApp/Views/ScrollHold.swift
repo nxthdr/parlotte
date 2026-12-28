@@ -1,4 +1,5 @@
 import AppKit
+import ParlotteLib
 import SwiftUI
 
 /// Keeps what the user is reading still while the message list changes above
@@ -12,31 +13,78 @@ import SwiftUI
 /// scroll events simply continue from there.
 struct ScrollHold: NSViewRepresentable {
     let layout: MessageRowLayout
+    /// Whether the list follows new content while at the very bottom.
+    let followsBottom: Bool
 
     func makeNSView(context: Context) -> HoldView { HoldView() }
-    func updateNSView(_ view: HoldView, context: Context) { view.update(layout) }
+    func updateNSView(_ view: HoldView, context: Context) {
+        view.followsBottom = followsBottom
+        view.update(layout)
+    }
 
     final class HoldView: NSView {
+        var followsBottom = true
         private var pending = MessageRowLayout()
         /// The layout the current scroll offset belongs to.
         private var settled = MessageRowLayout()
-        private var observer: (any NSObjectProtocol)?
+        private var observers: [any NSObjectProtocol] = []
+        private var viewportHeight: CGFloat = 0
+        /// Where the reader is. Not always the clip view's offset: when the
+        /// list gets shorter, AppKit first moves someone near the end up to
+        /// the new end, and only then tells about the new height.
+        private var readerOffset: CGFloat = 0
+        private var documentHeight: CGFloat = 0
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            observer.map(NotificationCenter.default.removeObserver)
-            observer = nil
-            guard window != nil, let document = enclosingScrollView?.documentView else { return }
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard window != nil, let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            viewportHeight = scroll.contentView.bounds.height
+            readerOffset = scroll.contentView.bounds.minY
+            documentHeight = document.frame.height
             document.postsFrameChangedNotifications = true
-            observer = NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification, object: document, queue: nil
+            scroll.contentView.postsFrameChangedNotifications = true
+            scroll.contentView.postsBoundsChangedNotifications = true
+            observe(NSView.frameDidChangeNotification, of: document) {
+                $0.documentHeight = $0.enclosingScrollView?.documentView?.frame.height ?? 0
+                $0.settle()
+            }
+            observe(NSView.frameDidChangeNotification, of: scroll.contentView) { $0.viewportResized() }
+            observe(NSView.boundsDidChangeNotification, of: scroll.contentView) { $0.scrolled() }
+            settle()
+        }
+
+        private func observe(
+            _ name: Notification.Name, of view: NSView, _ changed: @escaping @MainActor (HoldView) -> Void
+        ) {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: view, queue: nil
             ) { [weak self] _ in
                 // Posted synchronously by AppKit, on the main thread.
-                MainActor.assumeIsolated { self?.settle() }
-            }
-            settle()
+                MainActor.assumeIsolated { if let self { changed(self) } }
+            })
+        }
+
+        private func scrolled() {
+            guard let scroll = enclosingScrollView, scroll.documentView?.frame.height == documentHeight else { return }
+            readerOffset = scroll.contentView.bounds.minY
+        }
+
+        /// The list got less room: the composer grew, a banner appeared, or
+        /// the window shrank. AppKit keeps the top in place, which would hide
+        /// the latest message from someone who was looking at it.
+        private func viewportResized() {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            let old = viewportHeight
+            viewportHeight = clip.bounds.height
+            guard followsBottom, viewportHeight < old,
+                  clip.bounds.minY + old >= document.frame.height - 1 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, document.frame.height - viewportHeight)))
+            scroll.reflectScrolledClipView(clip)
         }
 
         func update(_ layout: MessageRowLayout) {
@@ -53,14 +101,37 @@ struct ScrollHold: NSViewRepresentable {
             let clip = scroll.contentView
             let old = settled
             settled = pending
-            // At the very bottom `defaultScrollAnchor` follows new content.
-            guard clip.bounds.maxY < old.height - 1,
-                  let shift = pending.shift(from: old, readingAt: clip.bounds.minY), shift != 0 else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, clip.bounds.minY + shift)))
+            let now = clip.bounds.minY
+            let bottom = max(0, pending.height - clip.bounds.height)
+            let isClamped = readerOffset > now && abs(now - bottom) < 1
+            let offset = isClamped ? readerOffset : now
+            let wasAtBottom = offset + clip.bounds.height >= old.height - 1
+            // `defaultScrollAnchor` may have followed the list's end already.
+            let isAnchored = !isClamped && abs(now - bottom) < 1
+            let target: CGFloat
+            if followsBottom, wasAtBottom || isAnchored {
+                target = bottom
+            } else {
+                guard let shift = pending.shift(from: old, readingAt: offset) else { return }
+                target = max(0, offset + shift)
+            }
+            guard abs(target - now) >= 0.5 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
             scroll.reflectScrolledClipView(clip)
+        }
+
+        /// The messages entirely in view.
+        var itemIdsOnScreen: [String] {
+            guard let clip = enclosingScrollView?.contentView.bounds else { return [] }
+            let bottoms = settled.rows.dropFirst().map(\.top) + [settled.height]
+            return zip(settled.rows, bottoms).filter { $0.top >= clip.minY - 1 && $1 <= clip.maxY + 8 }.map(\.0.id)
         }
     }
 }
+
+#if DEBUG
+extension ScrollHold.HoldView: DebugMessageRows {}
+#endif
 
 /// Where each message sits in the list's content, top to bottom.
 struct MessageRowLayout: Equatable {
@@ -108,11 +179,11 @@ extension View {
     }
 
     /// Apply to the scroll view's whole content; see `ScrollHold`.
-    func holdsScrollPosition() -> some View {
+    func holdsScrollPosition(followsBottom: Bool) -> some View {
         coordinateSpace(name: listSpace)
             .backgroundPreferenceValue(MessageRowsKey.self) { rows in
                 GeometryReader { geometry in
-                    ScrollHold(layout: .init(rows: rows, height: geometry.size.height))
+                    ScrollHold(layout: .init(rows: rows, height: geometry.size.height), followsBottom: followsBottom)
                 }
             }
     }

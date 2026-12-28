@@ -48,10 +48,11 @@ extension MessageInfo {
 ///
 /// Error injection: set per-method error properties (e.g. `editMessageError`)
 /// for targeted failures, or set `shouldThrow` as a catch-all for any method.
-final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
+@MainActor
+final class MockMatrixClient: @preconcurrency MatrixClientProtocol {
     // MARK: - Call tracking
 
-    var editMessageCalls: [(roomId: String, eventId: String, newBody: String)] = []
+    var editMessageCalls: [(roomId: String, eventId: String, newBody: String, images: [PackImage])] = []
     var redactMessageCalls: [(roomId: String, eventId: String)] = []
     var sendReadReceiptCalls: [(roomId: String, eventId: String)] = []
     var sendTypingNoticeCalls: [(roomId: String, isTyping: Bool)] = []
@@ -158,9 +159,9 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         return sendReplyResult
     }
 
-    func editMessage(roomId: String, eventId: String, newBody: String) async throws {
+    func editMessage(roomId: String, eventId: String, newBody: String, images: [PackImage]) async throws {
         try errorFor(editMessageError)
-        editMessageCalls.append((roomId, eventId, newBody))
+        editMessageCalls.append((roomId, eventId, newBody, images))
     }
 
     func reportContent(roomId: String, eventId: String, reason: String?) async throws {
@@ -190,11 +191,36 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
 
     var sendAttachmentResult = "$attachment:example.com"
 
+    var sendVoiceMessageCalls: [(roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float])] = []
+    var sendVoiceMessageError: Error?
+    func sendVoiceMessage(roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float]) async throws -> String {
+        try errorFor(sendVoiceMessageError)
+        sendVoiceMessageCalls.append((roomId, thread, inReplyTo, recording, durationMs, waveform))
+        return "$voice"
+    }
+
     @discardableResult
-    func sendAttachment(roomId: String, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String {
+    func sendAttachment(roomId: String, thread: String?, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String {
         try errorFor(sendAttachmentError)
         sendAttachmentCalls.append((roomId, filename, mimeType, data, width, height))
         return sendAttachmentResult
+    }
+
+    var urlPreviewCalls: [String] = []
+    var urlPreviewResult: Result<UrlPreview?, Error> = .success(nil)
+    func urlPreview(roomId: String, url: String) async throws -> UrlPreview? {
+        urlPreviewCalls.append(url)
+        return try urlPreviewResult.get()
+    }
+
+    var downloadThumbnailCalls: [String] = []
+    /// Runs while one is being loaded.
+    var duringDownloadThumbnail: (() async -> Void)?
+    func downloadThumbnail(mxcUri: String, pixels: UInt32) async throws -> Data {
+        downloadThumbnailCalls.append(mxcUri)
+        await duringDownloadThumbnail?()
+        try errorFor(downloadMediaError)
+        return downloadMediaResult
     }
 
     func downloadMedia(mxcUri: String) async throws -> Data {
@@ -370,7 +396,32 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         try errorFor(publicRoomsError)
         return publicRoomsPages[since] ?? PublicRoomsPage(rooms: [], nextBatch: nil)
     }
-    func joinRoom(roomId: String) async throws {}
+    var searchCalls: [(query: String, roomId: String?, limit: UInt32)] = []
+    /// What's found; the calls to `searchOlderMessages` add to it.
+    var searchResults: [SearchResult] = []
+    var olderSearchResults: [[SearchResult]] = []
+    var searchOlderError: Error?
+    func searchMessages(query: String, roomId: String?, limit: UInt32) async throws -> [SearchResult] {
+        searchCalls.append((query, roomId, limit))
+        return Array(searchResults.prefix(Int(limit)))
+    }
+    func searchCoverage(roomId: String) async throws -> SearchCoverage {
+        SearchCoverage(sinceMs: nil, isComplete: olderSearchResults.isEmpty, hasUndecrypted: false)
+    }
+    func searchOlderMessages(roomId: String) async throws -> SearchCoverage {
+        try errorFor(searchOlderError)
+        searchResults += olderSearchResults.removeFirst()
+        return SearchCoverage(sinceMs: 1, isComplete: olderSearchResults.isEmpty, hasUndecrypted: false)
+    }
+
+    var joinRoomCalls: [String] = []
+    var joinRoomError: Error?
+    var joinRoomResult = "!joined:x.com"
+    func joinRoom(room: String) async throws -> String {
+        try errorFor(joinRoomError)
+        joinRoomCalls.append(room)
+        return joinRoomResult
+    }
     func roomMembers(roomId: String) async throws -> [RoomMemberInfo] {
         roomMembersCalls.append(roomId)
         return roomMembersResult
@@ -408,18 +459,20 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     /// snapshots through `emitTimeline`.
     var timelineListener: ParlotteTimelineListener?
     var activeTimelineRoom: String?
+    var startTimelineCount = 0
     /// Snapshot delivered synchronously when `startTimeline` is called.
     var timelineInitialSnapshot: [MessageInfo] = []
     var paginateTimelineBackCalls: [(roomId: String, numEvents: UInt16)] = []
     /// Return value for `paginateTimelineBack` (true = reached start of room).
     var paginateReachedStart = true
-    var timelineSendMessageCalls: [(roomId: String, body: String, mentions: [String])] = []
-    var timelineSendReplyCalls: [(roomId: String, inReplyTo: String, body: String, mentions: [String])] = []
-    var timelineToggleReactionCalls: [(roomId: String, targetEventId: String, key: String)] = []
+    var timelineSendMessageCalls: [(roomId: String, thread: String?, body: String, isEmote: Bool, mentions: [String], images: [PackImage])] = []
+    var timelineSendReplyCalls: [(roomId: String, inReplyTo: String, body: String, isEmote: Bool, mentions: [String], images: [PackImage])] = []
+    var timelineToggleReactionCalls: [(roomId: String, thread: String?, targetEventId: String, key: String)] = []
     var timelineSendMessageError: Error?
     var timelineToggleReactionError: Error?
 
     func startTimeline(roomId: String, listener: ParlotteTimelineListener) throws {
+        startTimelineCount += 1
         activeTimelineRoom = roomId
         timelineListener = listener
         listener.onTimelineUpdate(messages: timelineInitialSnapshot)
@@ -447,18 +500,95 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         return paginateReachedStart
     }
 
-    func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
+    var startTimelineAtCalls: [String] = []
+    var startTimelineAtError: Error?
+    /// The thread that the event to start at is in.
+    var threadAtEvent: String?
+    /// Runs while `startTimelineAt` is loading.
+    var duringStartTimelineAt: (@MainActor () -> Void)?
+    func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws -> String? {
+        startTimelineAtCalls.append(eventId)
+        duringStartTimelineAt?()
+        try errorFor(startTimelineAtError)
+        if let threadAtEvent { return threadAtEvent }
+        startTimelineCount += 1
+        activeTimelineRoom = roomId
+        timelineListener = listener
+        listener.onTimelineUpdate(messages: timelineInitialSnapshot)
+        return nil
+    }
+
+    var threadListener: ParlotteTimelineListener?
+    var startThreadCalls: [String] = []
+    var startThreadError: Error?
+    var stopThreadCalls = 0
+    /// What each page of an open thread shows once it's loaded.
+    var threadPages: [[MessageInfo]] = []
+    func startThread(roomId: String, rootEventId: String, listener: ParlotteTimelineListener) async throws {
+        startThreadCalls.append(rootEventId)
+        try errorFor(startThreadError)
+        threadListener = listener
+        listener.onTimelineUpdate(messages: [])
+    }
+    func stopThread() async { stopThreadCalls += 1 }
+    func paginateThreadBack(roomId: String, rootEventId: String, numEvents: UInt16) async throws -> Bool {
+        if !threadPages.isEmpty { threadListener?.onTimelineUpdate(messages: threadPages.removeFirst()) }
+        return threadPages.isEmpty
+    }
+    var latestMessageIdResult: String?
+    func latestMessageId(roomId: String) async throws -> String? { latestMessageIdResult }
+
+    var paginateReachedEnd = true
+    func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool { paginateReachedEnd }
+
+    var pinnedListener: ParlotteTimelineListener?
+    var startPinnedTimelineCalls: [String] = []
+    var startPinnedTimelineError: Error?
+    func startPinnedTimeline(roomId: String, listener: ParlotteTimelineListener) async throws {
+        startPinnedTimelineCalls.append(roomId)
+        try errorFor(startPinnedTimelineError)
+        pinnedListener = listener
+    }
+
+    func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws {}
+    var canPinResult = false
+    func canPinMessages(roomId: String) async throws -> Bool { canPinResult }
+
+    var eventAtTimeCalls: [UInt64] = []
+    var eventAtTimeResult: EventAtTime?
+    func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime? {
+        eventAtTimeCalls.append(timestampMs)
+        return eventAtTimeResult
+    }
+
+    func timelineSendMessage(roomId: String, thread: String?, body: String, isEmote: Bool, mentions: [String], images: [PackImage]) async throws {
         try errorFor(timelineSendMessageError)
-        timelineSendMessageCalls.append((roomId, body, mentions))
+        timelineSendMessageCalls.append((roomId, thread, body, isEmote, mentions, images))
     }
 
-    func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws {
-        timelineSendReplyCalls.append((roomId, inReplyTo, body, mentions))
+    func timelineSendReply(roomId: String, thread: String?, inReplyTo: String, body: String, isEmote: Bool, mentions: [String], images: [PackImage]) async throws {
+        timelineSendReplyCalls.append((roomId, inReplyTo, body, isEmote, mentions, images))
     }
 
-    func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws {
+    var timelineSendStickerCalls: [(thread: String?, inReplyTo: String?, image: PackImage)] = []
+    var timelineSendStickerError: Error?
+    func timelineSendSticker(roomId: String, thread: String?, inReplyTo: String?, image: PackImage) async throws {
+        try errorFor(timelineSendStickerError)
+        timelineSendStickerCalls.append((thread, inReplyTo, image))
+    }
+
+    var imagePacksResult: [String: [ImagePack]] = [:]
+    /// Runs while they are being loaded.
+    var duringImagePacks: (() -> Void)?
+    func imagePacks(roomId: String) async throws -> [ImagePack] {
+        let packs = imagePacksResult[roomId] ?? []
+        duringImagePacks?()
+        return packs
+    }
+
+    func timelineToggleReaction(roomId: String, thread: String?, targetEventId: String, key: String) async throws {
         try errorFor(timelineToggleReactionError)
-        timelineToggleReactionCalls.append((roomId, targetEventId, key))
+        timelineToggleReactionCalls.append((roomId, thread, targetEventId, key))
     }
 
     func recoveryState() async -> RecoveryState {

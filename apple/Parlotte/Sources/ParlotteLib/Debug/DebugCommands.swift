@@ -91,7 +91,7 @@ enum DebugCommands {
         "join_room": Command(args: "room", help: "Join a room (accept an invite or a public room) and wait for it") { a, s in
             let ref = try a.string("room")
             let id = (try? roomId(ref, in: s)) ?? ref
-            await s.joinRoom(roomId: id)
+            await s.joinRoom(id)
             if s.errorMessage == nil {
                 try await waitUntil(timeout: a.timeout, "\(id) to be joined") {
                     s.rooms.contains { $0.id == id && !$0.isInvited }
@@ -159,24 +159,81 @@ enum DebugCommands {
         },
 
         // Messages
-        "composer": Command(args: "[text] [action=up|down|pick|dismiss|send] [room]", help: "Drive the composer: type (replacing the text), then act on the @ suggestions or send") { a, s in
+        "composer": Command(args: "[text] [action=up|down|pick|dismiss|focus|submit|send] [thread=false] [room]", help: "Drive the composer (the open thread's with thread=true): type (replacing the text), then act on the suggestions, submit (what Return does) or send") { a, s in
             try await selectIfGiven(a, s)
+            let place: ComposerPlace = a.bool("thread") ? .thread : .room
+            if place == .thread, s.thread == nil { throw DebugError.badRequest("no thread is open") }
             if let text = a.optString("text") {
-                s.composer.text = text
-                if s.isTypingMention { await s.loadMentionCandidates() }
+                s[composer: place].text = text
+                if s.isTypingMention(in: place) { await s.loadMentionCandidates(in: place) }
             }
             switch a.optString("action") {
             case nil: break
-            case "up": s.moveMentionHighlight(by: -1)
-            case "down": s.moveMentionHighlight(by: 1)
+            case "up": s.moveSuggestionHighlight(by: -1, in: place)
+            case "down": s.moveSuggestionHighlight(by: 1, in: place)
             case "pick":
-                guard let member = s.highlightedMention else { throw DebugError.badRequest("no suggestions") }
-                s.pickMention(member)
-            case "dismiss": s.dismissMentionSuggestions()
-            case "send": await s.sendComposer()?.value
-            default: throw DebugError.badRequest("action must be up, down, pick, dismiss or send")
+                guard let suggestion = s.highlightedSuggestion(in: place) else { throw DebugError.badRequest("no suggestions") }
+                s.pickSuggestion(suggestion, in: place)
+            case "focus": s.composerToFocus = place
+            case "dismiss": s.dismissSuggestions(in: place)
+            case "submit": if !s.completeSuggestion(in: place) { await s.sendComposer(in: place)?.value }
+            case "send": await s.sendComposer(in: place)?.value
+            default: throw DebugError.badRequest("action must be up, down, pick, dismiss, focus, submit or send")
             }
-            return ["composer": DebugJSON.composer(s)]
+            return ["composer": DebugJSON.composer(s, in: place)]
+        },
+        "insert_emoji": Command(args: "name=shortcode [thread=false] [room]", help: "Put a custom or standard emoji in the composer, as if picked from the panel") { a, s in
+            try await selectIfGiven(a, s)
+            let place: ComposerPlace = a.bool("thread") ? .thread : .room
+            if !s.customEmoji.contains(where: { $0.shortcode == a.raw["name"] as? String }),
+               let emoji = EmojiSearch.emoji(for: try a.string("name")) {
+                s.insert(emoji, in: place)
+            } else {
+                try s.insert(await packImage(a, s) { $0.isEmoticon }, in: place)
+            }
+            return ["composer": DebugJSON.composer(s, in: place)]
+        },
+        "send_sticker": Command(args: "name=shortcode [thread=false] [replyTo=eventId] [room]", help: "Send a sticker of the room's packs") { a, s in
+            try await selectIfGiven(a, s)
+            let image = try await packImage(a, s) { $0.isSticker }
+            await s.sendSticker(image, in: a.bool("thread") ? .thread : .room, replyingTo: a.raw["replyTo"] as? String)
+            return [:]
+        },
+        "image_picker": Command(args: "open=true [thread=false] [room]", help: "Open or close the panel with emoji and stickers") { a, s in
+            try await selectIfGiven(a, s)
+            s[composer: a.bool("thread") ? .thread : .room].isPickingImage = a.bool("open")
+            return [:]
+        },
+        "record": Command(args: "action=start|send|cancel [thread=false] [replyTo=eventId] [room]", help: "Record a voice message (headless: a test tone), then send it or give it up") { a, s in
+            try await selectIfGiven(a, s)
+            switch try a.string("action") {
+            case "start": await s.startRecording(in: a.bool("thread") ? .thread : .room)
+            case "send": await s.sendRecording(replyingTo: a.raw["replyTo"] as? String)
+            case "cancel": s.cancelRecording()
+            default: throw DebugError.badRequest("action must be start, send or cancel")
+            }
+            return ["recording": DebugJSON.recording(s.voiceDraft)]
+        },
+        "play": Command(args: "event|match|index [at=0.5] [room]", help: "Play or pause a message's audio, or play from a point between 0 and 1 (headless: without sound)") { a, s in
+            try await selectIfGiven(a, s)
+            let target = try await resolveMessage(a, s)
+            guard target.audio != nil, let source = target.mediaSource else { throw DebugError.badRequest("not an audio message") }
+            if let at = (a.raw["at"] as? NSNumber)?.doubleValue {
+                await s.audioPlayer.seek(source, to: at)
+            } else {
+                await s.audioPlayer.toggle(source)
+            }
+            return ["playback": DebugJSON.playback(s.audioPlayer)]
+        },
+        "thread": Command(args: "event|match|index|close=true [room]", help: "Open the thread that starts with a message, or close it; write in it with composer thread=true") { a, s in
+            try await selectIfGiven(a, s)
+            if a.bool("close") {
+                s.closeThread()
+                return [:]
+            }
+            let target = try await resolveMessage(a, s)
+            await s.openThread(rootEventId: target.eventId)
+            return ["rootEventId": target.eventId]
         },
         "send_message": Command(args: "body [room]", help: "Send a text message") { a, s in
             try await selectIfGiven(a, s)
@@ -213,19 +270,95 @@ enum DebugCommands {
             try await s.toggleReaction(eventId: target.eventId, key: a.string("key"))
             return ["eventId": target.eventId]
         },
-        "send_file": Command(args: "path [room]", help: "Upload a local file as an attachment") { a, s in
+        "send_file": Command(args: "path [thread=false] [room]", help: "Upload a local file as an attachment") { a, s in
             try await selectIfGiven(a, s)
             let path = try a.string("path")
             guard FileManager.default.fileExists(atPath: path) else {
                 throw DebugError.badRequest("no such file: \(path)")
             }
-            await s.sendAttachment(fileURL: URL(fileURLWithPath: path))
+            await s.sendAttachment(fileURL: URL(fileURLWithPath: path), inThread: a.bool("thread") ? s.thread?.rootEventId : nil)
             return [:]
         },
         "load_older": Command(args: "[room]", help: "Back-paginate the open room") { a, s in
             try await selectIfGiven(a, s)
             await s.loadMoreMessages()
             return ["hasMoreMessages": s.hasMoreMessages, "messages": s.messages.count]
+        },
+        "load_newer": Command(args: "", help: "After a jump: load the messages after the ones shown") { _, s in
+            await s.loadNewerMessages()
+            return ["hasNewerMessages": s.hasNewerMessages, "messages": s.messages.count]
+        },
+        "jump_to": Command(args: "event=$id|date=YYYY-MM-DD|latest=true [room]", help: "Bring a message, the first one of a day, or the latest ones into view") { a, s in
+            try await selectIfGiven(a, s)
+            if a.bool("latest") {
+                s.returnToLatest()
+                return [:]
+            }
+            if let day = a.optString("date") {
+                guard let date = try? Date(day, strategy: .iso8601.year().month().day()) else {
+                    throw DebugError.badRequest("date must be YYYY-MM-DD")
+                }
+                // Parsed as UTC; the user picks a local day.
+                return ["found": await s.jumpToDate(date.addingTimeInterval(-Double(TimeZone.current.secondsFromGMT(for: date))))]
+            }
+            return ["found": try await s.jumpToMessage(eventId: a.string("event"))]
+        },
+        "pick_date": Command(args: "[close=false]", help: "Open (or close) the Jump to Date sheet") { a, s in
+            s.jumpDate = a.bool("close") ? nil : Date()
+            return [:]
+        },
+        "search": Command(args: "[text] [everywhere=false] [action=older|more|open|close] [index] [room]", help: "Search messages: open, type, then go further back, show more, or open the result at index") { a, s in
+            try await selectIfGiven(a, s)
+            if s.search == nil || a.raw["everywhere"] != nil { s.openSearch(everywhere: a.bool("everywhere")) }
+            if let text = a.optString("text") { s.setSearchText(text) }
+            switch a.optString("action") {
+            case nil: break
+            case "older": await s.searchOlderMessages()
+            case "more": s.showMoreSearchResults()
+            case "open":
+                let index = Int(try a.optInt("index") ?? 0)
+                guard let results = s.search?.results, results.indices.contains(index) else {
+                    throw DebugError.badRequest("no such result")
+                }
+                await s.openSearchResult(results[index])
+            case "close": s.closeSearch()
+            default: throw DebugError.badRequest("action must be older, more, open or close")
+            }
+            return [:]
+        },
+        "details": Command(args: "event|match|index|close=true [room]", help: "Open a message's details: who reacted, who read it") { a, s in
+            try await selectIfGiven(a, s)
+            s.detailsEventId = a.bool("close") ? nil : try await resolveMessage(a, s).eventId
+            return [:]
+        },
+        "set_active": Command(args: "active=true|false", help: "Act as if the app had (or lost) the focus; needed to send read receipts headless") { a, s in
+            let isActive = a.bool("active", default: true)
+            s.isAppActiveProvider = { isActive }
+            s.acknowledgeLatestMessage()
+            await s.acknowledgeThreadReplies()
+            return [:]
+        },
+        "pin": Command(args: "event|match|index [pinned=true] [room]", help: "Pin a message, or unpin it with pinned=false") { a, s in
+            try await selectIfGiven(a, s)
+            let target = try await resolveMessage(a, s)
+            await s.setPinned(a.bool("pinned", default: true), eventId: target.eventId)
+            return ["eventId": target.eventId]
+        },
+        "open_pin": Command(args: "[list=true|false]", help: "Go to the message in the pinned banner, or open/close the list") { a, s in
+            if a.optString("list") != nil || a.raw["list"] != nil {
+                s.isShowingPins = a.bool("list")
+                return [:]
+            }
+            guard let pin = s.shownPin else { throw DebugError.badRequest("nothing is pinned") }
+            await s.openShownPin()
+            return ["eventId": pin.eventId]
+        },
+        "on_screen": Command(args: "", help: "Event IDs of the messages in view, top to bottom") { _, s in
+            guard let ids = DebugScreenshot.messageRows()?.itemIdsOnScreen else {
+                throw DebugError.failed("no message list on screen")
+            }
+            let events = Dictionary(s.messages.map { ($0.itemId, $0.eventId) }, uniquingKeysWith: { a, _ in a })
+            return ["events": ids.compactMap { events[$0] }]
         },
         "scroll": Command(args: "[to=top|bottom] [sheet=false]", help: "Scroll the message list (or the open sheet) and report its position in points") { a, _ in
             let scrollView = a.bool("sheet")
@@ -278,10 +411,18 @@ enum DebugCommands {
                 ) else { throw DebugError.failed("no event") }
                 return event
             }
+            // Through the application, which also tells event monitors.
+            let app = NSApplication.shared
             // Queue the release first: a text field handles the press in a
             // loop of its own, which only returns once it finds the release.
-            NSApplication.shared.postEvent(try event(.leftMouseUp), atStart: false)
-            window.sendEvent(try event(.leftMouseDown))
+            app.postEvent(try event(.leftMouseUp), atStart: true)
+            app.sendEvent(try event(.leftMouseDown))
+            // Anything else gets it from here. Not the queued one: while the
+            // real mouse moves, AppKit often changes its position to one far
+            // away, and the button would take that for a change of mind.
+            if app.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil {
+                app.sendEvent(try event(.leftMouseUp))
+            }
             try await Task.sleep(for: .milliseconds(100))
             return [:]
         },
@@ -372,6 +513,16 @@ enum DebugCommands {
         "set_notifications": Command(args: "enabled=true|false", help: "Toggle local notifications") { a, s in
             s.notificationsEnabled = a.bool("enabled", default: true)
             return [:]
+        },
+
+        "set_link_previews": Command(args: "enabled=true|false", help: "Toggle link previews in unencrypted rooms") { a, s in
+            s.linkPreviewsEnabled = a.bool("enabled", default: true)
+            return [:]
+        },
+        "url_preview": Command(args: "url [room]", help: "Ask the homeserver about a link, whatever the setting") { a, s in
+            try await selectIfGiven(a, s)
+            let page = try await s.client?.urlPreview(roomId: requireSelected(s), url: a.string("url"))
+            return ["title": page?.title as Any? ?? NSNull()]
         },
 
         // Recovery
@@ -522,6 +673,15 @@ enum DebugCommands {
         }
     }
 
+    private static func packImage(_ a: DebugArgs, _ s: AppState, where isWanted: (PackImage) -> Bool) async throws -> PackImage {
+        await s.loadImagePacks()
+        let name = try a.string("name")
+        guard let image = s.imagePacks.flatMap(\.images).first(where: { $0.shortcode == name && isWanted($0) }) else {
+            throw DebugError.badRequest("no such image; the packs have: \(s.imagePacks.flatMap(\.images).map(\.shortcode))")
+        }
+        return image
+    }
+
     /// Find the message targeted by `event` / `match` / `index`, waiting for
     /// it to arrive (and to get a server event ID — local echoes can't be
     /// reacted to, edited or redacted).
@@ -535,7 +695,7 @@ enum DebugCommands {
         var found: MessageInfo?
         let description = event.map { "event \($0)" } ?? match.map { "message matching \"\($0)\"" } ?? "message at index \(index!)"
         try await waitUntil(timeout: a.timeout, description) {
-            let msgs = s.messages
+            let msgs = s.messages + (s.thread?.loaded ?? []).filter { reply in s.isOnlyInThread(reply.eventId) }
             if let event { found = msgs.first { $0.eventId == event } }
             else if let match { found = msgs.last { $0.body.contains(match) } }
             else if let index {

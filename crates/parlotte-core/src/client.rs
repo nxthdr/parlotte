@@ -1,4 +1,5 @@
 use crate::stack::BlockOnLargeStack;
+use matrix_sdk::attachment::{AttachmentConfig, AttachmentInfo};
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
@@ -8,29 +9,44 @@ use matrix_sdk::encryption::recovery::IdentityResetHandle;
 use matrix_sdk::encryption::{
     BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
 };
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::MessagesOptions;
-use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::Direction;
+use matrix_sdk::ruma::events::room::message::{
+    AddMentions, ReplyWithinThread, RoomMessageEventContent,
+};
+use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+use matrix_sdk::ruma::events::room::MediaSource;
+use matrix_sdk::ruma::events::sticker::StickerEventContent;
+use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, RoomId, RoomOrAliasId, UInt,
+};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
-use matrix_sdk::{Client, SessionMeta, SessionTokens};
+use matrix_sdk::{Client, Room, SessionMeta, SessionTokens};
+use matrix_sdk_ui::timeline::TimelineFocus;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::checkpoint;
 use crate::error::{ParlotteError, Result};
+use crate::image_packs::{ImagePack, PackImage};
 use crate::message::{
-    LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData, ReactionInfo,
-    SessionInfo, SsoProvider, UserProfile,
+    AudioInfo, EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo,
+    OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, UserProfile,
 };
 use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
 use crate::recovery::RecoveryState;
 use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
+use crate::search::{SearchCoverage, SearchIndex, SearchResult};
 use crate::session::{SessionChangeEvent, SessionChangeListener};
 use crate::sync::{SyncListener, SyncManager};
-use crate::timeline::{TimelineListener, TimelineManager};
+use crate::timeline::{message_content, parse_event_id, TimelineListener, TimelineManager};
 use crate::verification::{
     self, ActiveVerification, SharedActive, VerificationListener, VerificationRequestInfo,
     VerificationState,
@@ -47,6 +63,10 @@ pub struct ParlotteClient {
     /// message display, local echoes, edits/redactions/reactions aggregation,
     /// and back-pagination via snapshots emitted to a `TimelineListener`.
     timeline_manager: TimelineManager,
+    /// The open room's pinned messages.
+    pinned_timeline: TimelineManager,
+    /// The thread that is open next to the room.
+    thread_timeline: TimelineManager,
     active_verification: SharedActive,
     /// In-progress cross-signing identity reset. Populated by
     /// `begin_reset_identity` when the server requires OAuth/UIAA approval,
@@ -62,6 +82,9 @@ pub struct ParlotteClient {
     /// callback (which can only be installed once, before the listener exists).
     session_change_listener: SharedSessionListener,
     notification_modes: NotificationModes,
+    /// Held while the pinned messages of a room are being changed.
+    changing_pins: tokio::sync::Mutex<()>,
+    search_index: Arc<SearchIndex>,
 }
 
 type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
@@ -106,6 +129,10 @@ fn install_token_saver(client: &Client, listener: SharedSessionListener) -> Resu
         })
 }
 
+/// How many replies in threads to skip when looking for a room's message at a
+/// certain time.
+const MAX_THREADED_AT_TIME: usize = 20;
+
 impl ParlotteClient {
     /// Access the inner client, panicking if already shut down.
     pub(crate) fn client(&self) -> &Client {
@@ -125,6 +152,10 @@ impl ParlotteClient {
             let mut builder = Client::builder()
                 .homeserver_url(homeserver_url)
                 .handle_refresh_tokens()
+                // Counts the replies in threads, and keeps them apart.
+                .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
+                    with_subscriptions: false,
+                })
                 // matrix-sdk defaults to `Manual`: room keys are never pulled
                 // from the server-side backup, so after entering the recovery
                 // key on a new device (or reinstall) old encrypted history
@@ -159,12 +190,16 @@ impl ParlotteClient {
             runtime,
             sync_manager: SyncManager::new(),
             timeline_manager: TimelineManager::new(),
+            pinned_timeline: TimelineManager::new(),
+            thread_timeline: TimelineManager::new(),
             active_verification: Arc::new(tokio::sync::Mutex::new(ActiveVerification::default())),
             active_reset: Arc::new(tokio::sync::Mutex::new(None)),
             verification_handle: std::sync::Mutex::new(None),
             session_change_task: std::sync::Mutex::new(None),
             session_change_listener,
             notification_modes: NotificationModes::default(),
+            changing_pins: tokio::sync::Mutex::new(()),
+            search_index: Arc::new(SearchIndex::open(store_path)),
         })
     }
 
@@ -433,10 +468,13 @@ impl ParlotteClient {
 
         // Subscribe here, not in the task, so nothing is missed before it runs.
         let mut rx = self.client().subscribe_to_session_changes();
+        let search_index = self.search_index.clone();
         let task = self.runtime.spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(matrix_sdk::SessionChange::UnknownToken(data)) => {
+                        // Logged out by the server: as in `logout`.
+                        search_index.wipe();
                         listener.on_session_change(SessionChangeEvent::UnknownToken {
                             soft_logout: data.soft_logout,
                         });
@@ -650,6 +688,8 @@ impl ParlotteClient {
     /// access/refresh tokens un-revoked at the provider.
     pub fn logout(&self) -> Result<()> {
         let client = self.client();
+        // Before asking the server, which may not answer.
+        self.search_index.wipe();
         self.runtime.block_on_large_stack(async {
             self.sync_manager.stop();
             client.logout().await.map_err(|e| ParlotteError::Auth {
@@ -689,7 +729,9 @@ impl ParlotteClient {
                 let is_direct = room.is_direct().await.unwrap_or(false);
 
                 let notification_mode = self.notification_modes.get(&room).await;
-                let unread_count = UnreadCounts::of(&room).for_mode(notification_mode);
+                let unread_count = UnreadCounts::of(&room, notification_mode)
+                    .await
+                    .for_mode(notification_mode);
 
                 rooms.push(RoomInfo {
                     id: room.room_id().to_string(),
@@ -702,6 +744,12 @@ impl ParlotteClient {
                     unread_count,
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
                     notification_mode: Some(notification_mode),
+                    pinned_event_ids: room
+                        .pinned_event_ids()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                 });
             }
 
@@ -732,6 +780,7 @@ impl ParlotteClient {
                     unread_count: 0,
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
                     notification_mode: None,
+                    pinned_event_ids: Vec::new(),
                 });
             }
 
@@ -894,17 +943,25 @@ impl ParlotteClient {
                         event_id: original.event_id.to_string(),
                         sender: original.sender.to_string(),
                         body: "Unable to decrypt message".to_owned(),
-                        formatted_body: None,
                         message_type: "encrypted".to_owned(),
                         timestamp_ms: original.origin_server_ts.0.into(),
-                        is_edited: false,
-                        replied_to_event_id: None,
-                        media_source: None,
-                        media_mime_type: None,
-                        media_width: None,
-                        media_height: None,
-                        media_size: None,
-                        reactions: vec![],
+                        ..Default::default()
+                    });
+                    continue;
+                }
+
+                if let AnySyncTimelineEvent::MessageLike(
+                    matrix_sdk::ruma::events::AnySyncMessageLikeEvent::Sticker(
+                        matrix_sdk::ruma::events::SyncMessageLikeEvent::Original(original),
+                    ),
+                ) = &deserialized
+                {
+                    messages.push(MessageInfo {
+                        item_id: original.event_id.to_string(),
+                        event_id: original.event_id.to_string(),
+                        sender: original.sender.to_string(),
+                        timestamp_ms: original.origin_server_ts.0.into(),
+                        ..sticker_message(&original.content)
                     });
                     continue;
                 }
@@ -963,7 +1020,7 @@ impl ParlotteClient {
                         media_width,
                         media_height,
                         media_size,
-                        reactions: vec![],
+                        ..Default::default()
                     });
                 }
             }
@@ -988,9 +1045,16 @@ impl ParlotteClient {
     }
 
     /// Edit an existing message. Only the sender can edit their own messages.
-    pub fn edit_message(&self, room_id: &str, event_id: &str, new_body: &str) -> Result<()> {
+    pub fn edit_message(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        new_body: &str,
+        images: &[PackImage],
+    ) -> Result<()> {
         use matrix_sdk::room::edit::EditedContent;
-        use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+        use matrix_sdk::ruma::events::room::message::MessageType;
+        use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent};
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
@@ -1009,7 +1073,15 @@ impl ParlotteClient {
                 message: format!("invalid event ID: {e}"),
             })?;
 
-            let new_content = RoomMessageEventContentWithoutRelation::text_plain(new_body);
+            // What "/me" sent stays that way.
+            let original = room.load_or_fetch_event(event_id, None).await.ok();
+            let is_emote = matches!(
+                original.and_then(|event| event.raw().deserialize().ok()),
+                Some(AnySyncTimelineEvent::MessageLike(
+                    AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(e)),
+                )) if matches!(e.content.msgtype, MessageType::Emote(_))
+            );
+            let new_content = message_content(new_body, is_emote, images);
             let edit_content = room
                 .make_edit_event(event_id, EditedContent::RoomMessage(new_content))
                 .await
@@ -1249,7 +1321,41 @@ impl ParlotteClient {
             .subscribe()
             .map_err(|e| ParlotteError::Unknown {
                 message: format!("failed to enable event cache: {e}"),
-            })
+            })?;
+        self.search_index.follow(self.client(), &self.runtime);
+        Ok(())
+    }
+
+    /// Search the messages this device knows, encrypted ones included, newest
+    /// first. In all rooms, unless `room_id` is given.
+    pub fn search_messages(
+        &self,
+        query: &str,
+        room_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        room_id.map(|id| self.room(id)).transpose()?;
+        self.runtime.block_on_large_stack(self.search_index.search(
+            self.client(),
+            query,
+            room_id,
+            limit,
+        ))
+    }
+
+    /// How much of a room's history `search_messages` covers.
+    pub fn search_coverage(&self, room_id: &str) -> Result<SearchCoverage> {
+        let room = self.room(room_id)?;
+        self.runtime
+            .block_on_large_stack(self.search_index.coverage(&room))
+    }
+
+    /// Extend `search_messages` to the next page of a room's history.
+    pub fn search_older_messages(&self, room_id: &str) -> Result<SearchCoverage> {
+        self.ensure_event_cache()?;
+        let room = self.room(room_id)?;
+        self.runtime
+            .block_on_large_stack(self.search_index.search_older(&room))
     }
 
     /// Perform a single sync cycle. Useful for tests and initial sync.
@@ -1301,6 +1407,8 @@ impl ParlotteClient {
     /// Stop the active timeline subscription, if any. Idempotent.
     pub fn stop_timeline(&self) {
         self.timeline_manager.stop(&self.runtime);
+        self.pinned_timeline.stop(&self.runtime);
+        self.thread_timeline.stop(&self.runtime);
     }
 
     /// Whether a timeline is currently active for `room_id`.
@@ -1312,43 +1420,299 @@ impl ParlotteClient {
     /// snapshot. Returns `true` if the start of the room has been reached.
     pub fn paginate_timeline_back(&self, room_id: &str, num_events: u16) -> Result<bool> {
         self.timeline_manager
-            .paginate_back(&self.runtime, room_id, num_events)
+            .paginate_back(&self.runtime, room_id, None, num_events)
     }
 
-    /// Send a plain-text message to the active room (local echo via timeline).
-    /// `mentions` are the user IDs to notify.
+    /// Show the open room around `event_id` instead of its latest messages.
+    /// `start_timeline` goes back to those. If the event is in a thread,
+    /// nothing changes, and the thread's first message is returned.
+    pub fn start_timeline_at(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<Option<String>> {
+        self.ensure_event_cache()?;
+        let thread = self.timeline_manager.start_at(
+            self.client(),
+            &self.runtime,
+            room_id,
+            event_id,
+            listener,
+        )?;
+        Ok(thread.map(|root| root.to_string()))
+    }
+
+    /// Follow the thread that starts with `root`, next to the open room. Any
+    /// message can start one. Ends with `stop_thread` or `stop_timeline`.
+    pub fn start_thread(
+        &self,
+        room_id: &str,
+        root: &str,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<()> {
+        self.ensure_event_cache()?;
+        let root_event_id = parse_event_id(root)?;
+        self.thread_timeline.start_focused(
+            self.client(),
+            &self.runtime,
+            room_id,
+            TimelineFocus::Thread { root_event_id },
+            listener,
+        )
+    }
+
+    pub fn stop_thread(&self) {
+        self.thread_timeline.stop(&self.runtime);
+    }
+
+    /// Load older messages of the open thread. Returns `true` once its first
+    /// one is loaded.
+    pub fn paginate_thread_back(&self, room_id: &str, root: &str, num_events: u16) -> Result<bool> {
+        self.thread_timeline
+            .paginate_back(&self.runtime, room_id, Some(root), num_events)
+    }
+
+    /// The timeline of the open thread if one is given, else of the room.
+    fn timeline(&self, thread: Option<&str>) -> &TimelineManager {
+        match thread {
+            Some(_) => &self.thread_timeline,
+            None => &self.timeline_manager,
+        }
+    }
+
+    /// The newest message this device knows of in a room, threads included.
+    pub fn latest_message_id(&self, room_id: &str) -> Result<Option<String>> {
+        let room = self.room(room_id)?;
+        self.runtime.block_on_large_stack(async {
+            let failed = |e| ParlotteError::Room {
+                message: format!("failed to load the latest message: {e}"),
+            };
+            let (cache, _handles) = room.event_cache().await.map_err(failed)?;
+            let events = cache.events().await.map_err(failed)?;
+            let newest = events.iter().rev().find(|event| {
+                matches!(
+                    event.kind.event_type().as_deref(),
+                    Some("m.room.message" | "m.room.encrypted" | "m.sticker")
+                )
+            });
+            Ok(newest
+                .and_then(|event| event.event_id())
+                .map(|id| id.to_string()))
+        })
+    }
+
+    /// Load newer messages after `start_timeline_at`. Returns `true` once the
+    /// latest message is loaded.
+    pub fn paginate_timeline_forward(&self, room_id: &str, num_events: u16) -> Result<bool> {
+        self.timeline_manager
+            .paginate_forward(&self.runtime, room_id, num_events)
+    }
+
+    /// Follow the open room's pinned messages, oldest first. The SDK doesn't
+    /// always notice an unpinned one: check against
+    /// `RoomInfo::pinned_event_ids`. Ends with `stop_timeline`.
+    pub fn start_pinned_timeline(
+        &self,
+        room_id: &str,
+        listener: Arc<dyn TimelineListener>,
+    ) -> Result<()> {
+        self.ensure_event_cache()?;
+        self.pinned_timeline.start_focused(
+            self.client(),
+            &self.runtime,
+            room_id,
+            TimelineFocus::PinnedEvents,
+            listener,
+        )
+    }
+
+    /// Pin a message for everyone in the room, or unpin it.
+    pub fn set_message_pinned(&self, room_id: &str, event_id: &str, pinned: bool) -> Result<()> {
+        let room = self.room(room_id)?;
+        let event_id = EventId::parse(event_id).map_err(|e| ParlotteError::Room {
+            message: format!("invalid event ID: {e}"),
+        })?;
+        self.runtime.block_on_large_stack(async {
+            // The event holds the whole list. So change it one message at a
+            // time, and start from what the server has: the synced list may be
+            // out of date, and sending that would undo the last change.
+            let _changing = self.changing_pins.lock().await;
+            let failed = |e: matrix_sdk::Error| ParlotteError::Room {
+                message: format!("failed to change the pinned messages: {e}"),
+            };
+            let current = room.load_pinned_events().await.map_err(failed)?;
+            let mut pins = current.unwrap_or_default();
+            if pins.contains(&event_id) == pinned {
+                return Ok(());
+            }
+            if pinned {
+                pins.push(event_id);
+            } else {
+                pins.retain(|pin| *pin != event_id);
+            }
+            room.send_state_event(RoomPinnedEventsEventContent::new(pins))
+                .await
+                .map_err(failed)?;
+            Ok(())
+        })
+    }
+
+    /// Whether the user may pin messages in this room.
+    pub fn can_pin_messages(&self, room_id: &str) -> Result<bool> {
+        let room = self.room(room_id)?;
+        self.runtime.block_on_large_stack(async {
+            let levels = room.power_levels_or_default().await;
+            Ok(levels.user_can_send_state(room.own_user_id(), StateEventType::RoomPinnedEvents))
+        })
+    }
+
+    fn room(&self, room_id: &str) -> Result<Room> {
+        let room_id = RoomId::parse(room_id).map_err(|e| ParlotteError::Room {
+            message: format!("invalid room ID: {e}"),
+        })?;
+        self.client()
+            .get_room(&room_id)
+            .ok_or_else(|| ParlotteError::Room {
+                message: format!("room {room_id} not found"),
+            })
+    }
+
+    /// The first event at or after a time, or the last one before it. `None`
+    /// if the server knows of neither.
+    pub fn event_at_time(&self, room_id: &str, timestamp_ms: u64) -> Result<Option<EventAtTime>> {
+        let room = self.room(room_id)?;
+        let time = |ms: u64| {
+            UInt::try_from(ms)
+                .map(MilliSecondsSinceUnixEpoch)
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("invalid time: {e}"),
+                })
+        };
+        time(timestamp_ms)?;
+        self.runtime.block_on_large_stack(async {
+            for direction in [Direction::Forward, Direction::Backward] {
+                let mut from = timestamp_ms;
+                let mut thread = None;
+                // Replies in threads aren't in the room's timeline.
+                for _ in 0..MAX_THREADED_AT_TIME {
+                    let request = get_event_by_timestamp::v1::Request::new(
+                        room.room_id().to_owned(),
+                        time(from)?,
+                        direction,
+                    );
+                    let found = match self.client().send(request).await {
+                        Ok(found) => found,
+                        Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => break,
+                        Err(e) => {
+                            return Err(ParlotteError::Network {
+                                message: format!("failed to look up the date: {e}"),
+                            })
+                        }
+                    };
+                    let timestamp_ms = found.origin_server_ts.0.into();
+                    let at = |event_id: &EventId| EventAtTime {
+                        event_id: event_id.to_string(),
+                        timestamp_ms,
+                    };
+                    match crate::timeline::thread_root(&room, &found.event_id).await {
+                        None => return Ok(Some(at(&found.event_id))),
+                        Some(root) => thread = Some(at(&root)),
+                    }
+                    from = match direction {
+                        Direction::Forward => timestamp_ms + 1,
+                        Direction::Backward => timestamp_ms.saturating_sub(1),
+                    };
+                }
+                // Nothing but a busy thread: where it started, then.
+                if thread.is_some() {
+                    return Ok(thread);
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    /// Send a plain-text message to the active room (local echo via timeline),
+    /// or to `thread`, which has to be open.
+    /// `mentions` are the user IDs to notify, `images` the custom emoji to
+    /// put in place of their ":name:".
     pub fn timeline_send_message(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         body: &str,
+        is_emote: bool,
         mentions: &[String],
+        images: &[PackImage],
     ) -> Result<()> {
-        self.timeline_manager
-            .send_message(&self.runtime, room_id, body, mentions)
+        self.timeline(thread).send_message(
+            &self.runtime,
+            room_id,
+            thread,
+            body,
+            is_emote,
+            mentions,
+            images,
+        )
     }
 
     /// Send a reply to `in_reply_to` in the active room (local echo). Notifies
     /// the author of that message as well as `mentions`.
+    #[allow(clippy::too_many_arguments)]
     pub fn timeline_send_reply(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         in_reply_to: &str,
         body: &str,
+        is_emote: bool,
         mentions: &[String],
+        images: &[PackImage],
     ) -> Result<()> {
-        self.timeline_manager
-            .send_reply(&self.runtime, room_id, in_reply_to, body, mentions)
+        self.timeline(thread).send_reply(
+            &self.runtime,
+            room_id,
+            thread,
+            in_reply_to,
+            body,
+            is_emote,
+            mentions,
+            images,
+        )
+    }
+
+    /// Send a sticker to the active room or thread (local echo).
+    pub fn timeline_send_sticker(
+        &self,
+        room_id: &str,
+        thread: Option<&str>,
+        in_reply_to: Option<&str>,
+        image: &PackImage,
+    ) -> Result<()> {
+        self.timeline(thread)
+            .send_sticker(&self.runtime, room_id, thread, in_reply_to, image)
+    }
+
+    /// The custom emoji and stickers that can be sent in a room.
+    pub fn image_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
+        let room = self.room(room_id)?;
+        let client = self.client();
+        Ok(self
+            .runtime
+            .block_on_large_stack(async { crate::image_packs::load(client, &room).await }))
     }
 
     /// Toggle a reaction on a message in the active room (local echo).
     pub fn timeline_toggle_reaction(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         target_event_id: &str,
         key: &str,
     ) -> Result<()> {
-        self.timeline_manager
-            .toggle_reaction(&self.runtime, room_id, target_event_id, key)
+        self.timeline(thread)
+            .toggle_reaction(&self.runtime, room_id, thread, target_event_id, key)
     }
 
     /// Access the underlying matrix_sdk::Client (for advanced usage / tests).
@@ -1533,23 +1897,20 @@ impl ParlotteClient {
         drop(self);
     }
 
-    /// Join a room by its ID.
-    pub fn join_room(&self, room_id: &str) -> Result<()> {
-        let client = self.client();
+    /// Join a room by its ID or alias. Returns its ID.
+    pub fn join_room(&self, room: &str) -> Result<String> {
+        let room = RoomOrAliasId::parse(room).map_err(|e| ParlotteError::Room {
+            message: format!("invalid room ID: {e}"),
+        })?;
         self.runtime.block_on_large_stack(async {
-            let room_id =
-                OwnedRoomId::try_from(room_id.to_owned()).map_err(|e| ParlotteError::Room {
-                    message: format!("invalid room ID: {e}"),
-                })?;
-
-            client
-                .join_room_by_id(&room_id)
+            let joined = self
+                .client()
+                .join_room_by_id_or_alias(&room, &[])
                 .await
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to join room: {e}"),
                 })?;
-
-            Ok(())
+            Ok(joined.room_id().to_string())
         })
     }
 
@@ -1771,21 +2132,21 @@ impl ParlotteClient {
     /// the mime's top-level type is `image`, the attachment is sent as
     /// `m.image` with the provided dimensions; otherwise it is sent as
     /// `m.file`.
-    /// Send a file/image attachment. Returns the event ID assigned by the
-    /// server so the UI can resolve its optimistic placeholder.
+    ///
+    /// `thread`: the first message of the thread to send it to. Returns the
+    /// event ID assigned by the server.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_attachment(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         filename: &str,
         mime_type: &str,
         data: Vec<u8>,
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<String> {
-        use matrix_sdk::attachment::{
-            AttachmentConfig, AttachmentInfo, BaseFileInfo, BaseImageInfo,
-        };
-        use matrix_sdk::ruma::UInt;
+        use matrix_sdk::attachment::{BaseFileInfo, BaseImageInfo};
 
         let mime: mime::Mime =
             mime_type
@@ -1806,22 +2167,58 @@ impl ParlotteClient {
         } else {
             AttachmentInfo::File(BaseFileInfo { size: size_uint })
         };
+        let reply = thread.map(in_thread).transpose()?;
+        self.send_media(room_id, reply, filename, &mime, data, info)
+    }
 
-        let client = self.client();
+    /// Send a voice message that every Matrix client can play. `recording` is
+    /// Opus in a CAF file, `waveform` its levels over time, from 0 to 1.
+    pub fn send_voice_message(
+        &self,
+        room_id: &str,
+        thread: Option<&str>,
+        in_reply_to: Option<&str>,
+        recording: &[u8],
+        duration_ms: u64,
+        waveform: &[f32],
+    ) -> Result<String> {
+        use matrix_sdk::attachment::BaseAudioInfo;
+
+        let data = crate::voice::ogg_from_caf(recording)?;
+        let info = AttachmentInfo::Voice(BaseAudioInfo {
+            duration: Some(std::time::Duration::from_millis(duration_ms)),
+            size: UInt::new(data.len() as u64),
+            waveform: Some(crate::voice::resample(waveform, 100)),
+        });
+        let mime = "audio/ogg".parse().expect("a valid type");
+        let reply = match in_reply_to {
+            Some(event_id) => Some(Reply {
+                event_id: parse_event_id(event_id)?,
+                enforce_thread: match thread {
+                    Some(_) => EnforceThread::Threaded(ReplyWithinThread::Yes),
+                    None => EnforceThread::MaybeThreaded,
+                },
+                add_mentions: AddMentions::Yes,
+            }),
+            None => thread.map(in_thread).transpose()?,
+        };
+        self.send_media(room_id, reply, "Voice message", &mime, data, info)
+    }
+
+    fn send_media(
+        &self,
+        room_id: &str,
+        reply: Option<Reply>,
+        filename: &str,
+        mime: &mime::Mime,
+        data: Vec<u8>,
+        info: AttachmentInfo,
+    ) -> Result<String> {
+        let room = self.room(room_id)?;
         self.runtime.block_on_large_stack(async {
-            let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
-                message: format!("invalid room ID: {e}"),
-            })?;
-
-            let room = client
-                .get_room(room_id)
-                .ok_or_else(|| ParlotteError::Room {
-                    message: format!("room {room_id} not found"),
-                })?;
-
-            let config = AttachmentConfig::new().info(info);
+            let config = AttachmentConfig::new().info(info).reply(reply);
             let response = room
-                .send_attachment(filename.to_owned(), &mime, data, config)
+                .send_attachment(filename.to_owned(), mime, data, config)
                 .await
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to send attachment: {e}"),
@@ -1840,40 +2237,56 @@ impl ParlotteClient {
     ///
     /// For backwards-compatibility a bare `mxc://` URI string is also accepted.
     pub fn download_media(&self, media_source: &str) -> Result<Vec<u8>> {
-        use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
-        use matrix_sdk::ruma::events::room::MediaSource;
-        use matrix_sdk::ruma::OwnedMxcUri;
+        let source = parse_media_source(media_source)?;
+        self.runtime
+            .block_on_large_stack(self.fetch_media(source, MediaFormat::File))
+    }
 
-        // Try deserialising as full MediaSource JSON first; fall back to treating
-        // the string as a plain mxc URI for callers that pass one directly.
-        let source: MediaSource = serde_json::from_str(media_source)
-            .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(media_source)));
-
-        // Validate that whichever variant we ended up with has a valid mxc URI.
-        let uri_str = match &source {
-            MediaSource::Plain(uri) => uri.as_str(),
-            MediaSource::Encrypted(file) => file.url.as_str(),
-        };
-        if !uri_str.starts_with("mxc://") {
-            return Err(ParlotteError::Room {
-                message: format!("invalid mxc URI: {uri_str}"),
-            });
-        }
-
-        let client = self.client();
+    /// Download a small version of an image, at least `pixels` wide or high
+    /// if it's that large; the image itself if there's no such version, as for
+    /// encrypted ones. Gives up after a minute.
+    pub fn download_thumbnail(&self, media_source: &str, pixels: u32) -> Result<Vec<u8>> {
+        let source = parse_media_source(media_source)?;
+        let settings = MediaThumbnailSettings::new(pixels.into(), pixels.into());
         self.runtime.block_on_large_stack(async {
-            let request = MediaRequestParameters {
-                source,
-                format: MediaFormat::File,
+            let download = async {
+                let format = MediaFormat::Thumbnail(settings);
+                match self.fetch_media(source.clone(), format).await {
+                    Ok(image) => Ok(image),
+                    Err(_) => self.fetch_media(source, MediaFormat::File).await,
+                }
             };
-            client
-                .media()
-                .get_media_content(&request, true)
+            tokio::time::timeout(std::time::Duration::from_secs(60), download)
                 .await
-                .map_err(|e| ParlotteError::Room {
-                    message: format!("failed to download media: {e}"),
+                .unwrap_or_else(|_| {
+                    Err(ParlotteError::Network {
+                        message: "the image took too long".to_owned(),
+                    })
                 })
         })
+    }
+
+    async fn fetch_media(&self, source: MediaSource, format: MediaFormat) -> Result<Vec<u8>> {
+        let request = MediaRequestParameters { source, format };
+        self.client()
+            .media()
+            .get_media_content(&request, true)
+            .await
+            .map_err(|e| ParlotteError::Room {
+                message: format!("failed to download media: {e}"),
+            })
+    }
+
+    /// Ask the homeserver about a link in a room; `None` if there is nothing
+    /// to show. Refused in encrypted rooms, whose links stay private.
+    pub fn url_preview(
+        &self,
+        room_id: &str,
+        url: &str,
+    ) -> Result<Option<crate::url_preview::UrlPreview>> {
+        let room = self.room(room_id)?;
+        self.runtime
+            .block_on_large_stack(crate::url_preview::fetch(self.client(), &room, url))
     }
 
     /// Get the list of members in a room.
@@ -2594,20 +3007,49 @@ type MediaFields = (
     Option<u64>,
 );
 
+/// Reads what `serialize_source` wrote, or a plain mxc:// URI.
+fn parse_media_source(source: &str) -> Result<MediaSource> {
+    let source: MediaSource = serde_json::from_str(source)
+        .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(source)));
+    let uri = match &source {
+        MediaSource::Plain(uri) => uri.as_str(),
+        MediaSource::Encrypted(file) => file.url.as_str(),
+    };
+    if !uri.starts_with("mxc://") {
+        return Err(ParlotteError::Room {
+            message: format!("invalid mxc URI: {uri}"),
+        });
+    }
+    Ok(source)
+}
+
+/// The full source, including the keys of encrypted files, so that
+/// `download_media` can decrypt them.
+fn serialize_source(source: &MediaSource) -> String {
+    serde_json::to_string(source).unwrap_or_else(|_| match source {
+        MediaSource::Plain(uri) => uri.to_string(),
+        MediaSource::Encrypted(file) => file.url.to_string(),
+    })
+}
+
+/// What a sticker shows, without where it's from.
+pub(crate) fn sticker_message(content: &StickerEventContent) -> MessageInfo {
+    MessageInfo {
+        body: content.body.clone(),
+        message_type: "sticker".to_owned(),
+        media_source: Some(serialize_source(&content.source.clone().into())),
+        media_mime_type: content.info.mimetype.clone(),
+        media_width: content.info.width.map(|v| u64::from(v) as u32),
+        media_height: content.info.height.map(|v| u64::from(v) as u32),
+        media_size: content.info.size.map(u64::from),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn extract_media_info(
     msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
 ) -> MediaFields {
     use matrix_sdk::ruma::events::room::message::MessageType;
-    use matrix_sdk::ruma::events::room::MediaSource;
-
-    // Serialize the full MediaSource (including encryption keys for E2EE rooms)
-    // so that download_media can reconstruct the correct variant for decryption.
-    let serialize_source = |source: &MediaSource| -> String {
-        serde_json::to_string(source).unwrap_or_else(|_| match source {
-            MediaSource::Plain(uri) => uri.to_string(),
-            MediaSource::Encrypted(file) => file.url.to_string(),
-        })
-    };
 
     match msgtype {
         MessageType::Image(img) => {
@@ -2664,6 +3106,44 @@ pub(crate) fn extract_media_info(
     }
 }
 
+/// The levels to draw: enough for a row in the message list.
+const WAVEFORM_BARS: usize = 48;
+
+/// Puts what is sent in the thread that starts with `root`.
+fn in_thread(root: &str) -> Result<Reply> {
+    Ok(Reply {
+        event_id: parse_event_id(root)?,
+        enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+        add_mentions: AddMentions::No,
+    })
+}
+
+pub(crate) fn extract_audio_info(
+    msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
+) -> Option<AudioInfo> {
+    use matrix_sdk::ruma::events::room::message::{MessageType, UnstableAmplitude};
+
+    let MessageType::Audio(content) = msgtype else {
+        return None;
+    };
+    let details = content.audio.as_ref();
+    let duration = content
+        .info
+        .as_ref()
+        .and_then(|info| info.duration)
+        .or_else(|| details.map(|details| details.duration));
+    let levels: Vec<f32> = details
+        .map(|details| details.waveform.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|level| u64::from(level.get()) as f32 / f32::from(UnstableAmplitude::MAX))
+        .collect();
+    Some(AudioInfo {
+        duration_ms: duration.map(|duration| duration.as_millis() as u64),
+        waveform: crate::voice::resample(&levels, WAVEFORM_BARS),
+    })
+}
+
 /// Return a short string label for the message type.
 pub(crate) fn message_type_str(
     msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
@@ -2677,6 +3157,7 @@ pub(crate) fn message_type_str(
         MessageType::Image(_) => "image",
         MessageType::File(_) => "file",
         MessageType::Video(_) => "video",
+        MessageType::Audio(audio) if audio.voice.is_some() => "voice",
         MessageType::Audio(_) => "audio",
         MessageType::Location(_) => "location",
         _ => "unknown",
@@ -2715,7 +3196,10 @@ impl Drop for ParlotteClient {
         let session_task = self.session_change_task.get_mut().unwrap().take();
         let sync_manager = &self.sync_manager;
         let timeline_manager = &self.timeline_manager;
+        let pinned_timeline = &self.pinned_timeline;
+        let thread_timeline = &self.thread_timeline;
         let active_verification = self.active_verification.clone();
+        let search_index = &self.search_index;
 
         self.runtime.block_on_large_stack(async move {
             // Stop sync and await the aborted loop so its Client clone is freed.
@@ -2723,6 +3207,9 @@ impl Drop for ParlotteClient {
             // Tear down the active room timeline likewise; the Timeline holds a
             // Client clone (via its Room) that must be released in the runtime.
             timeline_manager.drain().await;
+            pinned_timeline.drain().await;
+            thread_timeline.drain().await;
+            search_index.drain().await;
             // Stop and reap the session-change subscription task likewise.
             if let Some(task) = session_task {
                 task.abort();
@@ -2861,6 +3348,11 @@ mod tests {
     const USER: &str = "@alice:example.com";
 
     /// Room-scoped methods, parameterised on the room ID.
+    struct IgnoreTimeline;
+    impl TimelineListener for IgnoreTimeline {
+        fn on_timeline_update(&self, _: Vec<MessageInfo>) {}
+    }
+
     fn room_ops() -> Vec<(&'static str, Op)> {
         vec![
             ("send_message", op(|c, r| c.send_message(r, "hi"))),
@@ -2874,6 +3366,30 @@ mod tests {
                 op(|c, r| c.set_room_notification_mode(r, RoomNotificationMode::Muted)),
             ),
             ("room_members", op(|c, r| c.room_members(r))),
+            ("url_preview", op(|c, r| c.url_preview(r, "https://x.com"))),
+            ("event_at_time", op(|c, r| c.event_at_time(r, 0))),
+            ("latest_message_id", op(|c, r| c.latest_message_id(r))),
+            (
+                "send_voice_message",
+                op(|c, r| c.send_voice_message(r, None, None, &crate::voice::silent_caf(), 1, &[])),
+            ),
+            (
+                "start_thread",
+                op(|c, r| c.start_thread(r, EVENT, Arc::new(IgnoreTimeline))),
+            ),
+            (
+                "start_pinned_timeline",
+                op(|c, r| c.start_pinned_timeline(r, Arc::new(IgnoreTimeline))),
+            ),
+            (
+                "set_message_pinned",
+                op(|c, r| c.set_message_pinned(r, EVENT, true)),
+            ),
+            ("can_pin_messages", op(|c, r| c.can_pin_messages(r))),
+            (
+                "start_timeline_at",
+                op(|c, r| c.start_timeline_at(r, EVENT, Arc::new(IgnoreTimeline))),
+            ),
             (
                 "send_read_receipt",
                 op(|c, r| c.send_read_receipt(r, EVENT)),
@@ -2884,9 +3400,13 @@ mod tests {
             ),
             (
                 "send_attachment",
-                op(|c, r| c.send_attachment(r, "f.png", "image/png", vec![1], None, None)),
+                op(|c, r| c.send_attachment(r, None, "f.png", "image/png", vec![1], None, None)),
             ),
-            ("edit_message", op(|c, r| c.edit_message(r, EVENT, "new"))),
+            ("image_packs", op(|c, r| c.image_packs(r))),
+            (
+                "edit_message",
+                op(|c, r| c.edit_message(r, EVENT, "new", &[])),
+            ),
             ("redact_message", op(|c, r| c.redact_message(r, EVENT))),
             (
                 "report_content",
@@ -2910,6 +3430,15 @@ mod tests {
         let mut ops = room_ops();
         // join_room is excluded from the "not found" table (joining an
         // unknown room is a server call), but must still validate.
+        ops.push((
+            "search_messages",
+            op(|c, r| c.search_messages("a", Some(r), 1)),
+        ));
+        ops.push(("search_coverage", op(|c, r| c.search_coverage(r))));
+        ops.push((
+            "search_older_messages",
+            op(|c, r| c.search_older_messages(r)),
+        ));
         ops.push(("join_room", op(|c, r| c.join_room(r))));
         check_all(ops, "not-a-room-id", is_room, "invalid room ID");
     }
@@ -2937,11 +3466,21 @@ mod tests {
             ("create_dm", op(|c, u| c.create_dm(u))),
             (
                 "timeline_send_message",
-                op(|c, u| c.timeline_send_message(ROOM, "hi", &[u.into()])),
+                op(|c, u| c.timeline_send_message(ROOM, None, "hi", false, &[u.into()], &[])),
             ),
             (
                 "timeline_send_reply",
-                op(|c, u| c.timeline_send_reply(ROOM, "$e:example.com", "hi", &[u.into()])),
+                op(|c, u| {
+                    c.timeline_send_reply(
+                        ROOM,
+                        None,
+                        "$e:example.com",
+                        "hi",
+                        false,
+                        &[u.into()],
+                        &[],
+                    )
+                }),
             ),
         ];
         check_all(room_scoped, "not-a-user", is_room, "invalid user ID");
@@ -2964,7 +3503,9 @@ mod tests {
         let room: Vec<(&str, Op)> = vec![
             (
                 "send_attachment mime",
-                op(|c, m| c.send_attachment("!room:example.com", "f", m, vec![1], None, None)),
+                op(|c, m| {
+                    c.send_attachment("!room:example.com", None, "f", m, vec![1], None, None)
+                }),
             ),
             ("set_avatar mime", op(|c, m| c.set_avatar(m, vec![1]))),
         ];
@@ -3041,12 +3582,7 @@ mod tests {
             timestamp_ms: 0,
             is_edited: false,
             replied_to_event_id: None,
-            media_source: None,
-            media_mime_type: None,
-            media_width: None,
-            media_height: None,
-            media_size: None,
-            reactions: vec![],
+            ..Default::default()
         }
     }
 

@@ -9,8 +9,16 @@ pub struct ReactionInfo {
     pub sender: String,
 }
 
+/// Up to where someone has read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadReceipt {
+    pub user_id: String,
+    /// When they read it, if known.
+    pub timestamp_ms: Option<u64>,
+}
+
 /// A single message from a room timeline.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MessageInfo {
     /// Stable identity for this timeline item, used as the UI list key and
     /// scroll anchor. Provided by the matrix-sdk Timeline and preserved across
@@ -30,7 +38,7 @@ pub struct MessageInfo {
     pub body: String,
     /// HTML-formatted body, if the sender provided one.
     pub formatted_body: Option<String>,
-    /// The message type (e.g. "text", "image", "file", "video", "audio", "notice", "emote").
+    /// The message type (e.g. "text", "image", "file", "video", "audio", "voice", "notice", "emote").
     pub message_type: String,
     /// Unix timestamp in milliseconds when the message was sent (origin server ts).
     pub timestamp_ms: u64,
@@ -50,6 +58,38 @@ pub struct MessageInfo {
     pub media_size: Option<u64>,
     /// Reactions on this message.
     pub reactions: Vec<ReactionInfo>,
+    /// The people for whom this is the latest message they've read, apart from
+    /// the user and the message's sender. Only known in a timeline.
+    pub read_by: Vec<ReadReceipt>,
+    /// The replies to this message in a thread of its own. Only known in a
+    /// timeline, which leaves those replies out.
+    pub thread: Option<ThreadInfo>,
+    /// For "audio" and "voice" messages. Only known in a timeline.
+    pub audio: Option<AudioInfo>,
+}
+
+/// What a message says about the sound it carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioInfo {
+    pub duration_ms: Option<u64>,
+    /// A few dozen levels from 0 to 1 to draw; empty if it has none.
+    pub waveform: Vec<f32>,
+}
+
+/// What a message shows of the thread it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadInfo {
+    pub reply_count: u32,
+    /// Who wrote the latest reply, and what; if it's known.
+    pub latest_sender: Option<String>,
+    pub latest_body: Option<String>,
+}
+
+/// The event found closest to a point in time.
+#[derive(Debug, Clone)]
+pub struct EventAtTime {
+    pub event_id: String,
+    pub timestamp_ms: u64,
 }
 
 /// A batch of messages with a pagination token for loading more.
@@ -175,12 +215,7 @@ mod tests {
             timestamp_ms: 1700000000000,
             is_edited: false,
             replied_to_event_id: Some("$parent:example.com".into()),
-            media_source: None,
-            media_mime_type: None,
-            media_width: None,
-            media_height: None,
-            media_size: None,
-            reactions: vec![],
+            ..Default::default()
         };
         assert_eq!(msg.event_id, "$event1:example.com");
         assert_eq!(msg.sender, "@alice:example.com");
@@ -207,12 +242,7 @@ mod tests {
             timestamp_ms: 0,
             is_edited: false,
             replied_to_event_id: None,
-            media_source: None,
-            media_mime_type: None,
-            media_width: None,
-            media_height: None,
-            media_size: None,
-            reactions: vec![],
+            ..Default::default()
         };
         let cloned = msg.clone();
         assert_eq!(msg.body, cloned.body);

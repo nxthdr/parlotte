@@ -104,10 +104,31 @@ public actor MatrixClient {
         }.value
     }
 
-    public func joinRoom(roomId: String) async throws {
+    public func searchMessages(query: String, roomId: String?, limit: UInt32) async throws -> [SearchResult] {
         let ffi = self.ffi
-        try await runBlocking {
-            try ffi.joinRoom(roomId: roomId)
+        return try await runBlocking {
+            try ffi.searchMessages(query: query, roomId: roomId, limit: limit)
+        }.value
+    }
+
+    public func searchCoverage(roomId: String) async throws -> SearchCoverage {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.searchCoverage(roomId: roomId)
+        }.value
+    }
+
+    public func searchOlderMessages(roomId: String) async throws -> SearchCoverage {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.searchOlderMessages(roomId: roomId)
+        }.value
+    }
+
+    public func joinRoom(room: String) async throws -> String {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.joinRoom(room: room)
         }.value
     }
 
@@ -148,10 +169,10 @@ public actor MatrixClient {
         }.value
     }
 
-    public func editMessage(roomId: String, eventId: String, newBody: String) async throws {
+    public func editMessage(roomId: String, eventId: String, newBody: String, images: [PackImage]) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.editMessage(roomId: roomId, eventId: eventId, newBody: newBody)
+            try ffi.editMessage(roomId: roomId, eventId: eventId, newBody: newBody, images: images)
         }.value
     }
 
@@ -198,8 +219,21 @@ public actor MatrixClient {
     }
 
     @discardableResult
+    public func sendVoiceMessage(
+        roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float]
+    ) async throws -> String {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.sendVoiceMessage(
+                roomId: roomId, thread: thread, inReplyTo: inReplyTo,
+                recording: recording, durationMs: durationMs, waveform: waveform
+            )
+        }.value
+    }
+
     public func sendAttachment(
         roomId: String,
+        thread: String?,
         filename: String,
         mimeType: String,
         data: Data,
@@ -210,6 +244,7 @@ public actor MatrixClient {
         return try await runBlocking {
             try ffi.sendAttachment(
                 roomId: roomId,
+                thread: thread,
                 filename: filename,
                 mimeType: mimeType,
                 data: data,
@@ -219,11 +254,23 @@ public actor MatrixClient {
         }.value
     }
 
+    public func urlPreview(roomId: String, url: String) async throws -> UrlPreview? {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.urlPreview(roomId: roomId, url: url)
+        }.value
+    }
+
     public func downloadMedia(mxcUri: String) async throws -> Data {
         let ffi = self.ffi
         return try await runBlocking {
             try ffi.downloadMedia(mxcUri: mxcUri)
         }.value
+    }
+
+    public func downloadThumbnail(mxcUri: String, pixels: UInt32) async throws -> Data {
+        let ffi = self.ffi
+        return try await runBlocking { try ffi.downloadThumbnail(mxcUri: mxcUri, pixels: pixels) }.value
     }
 
     public func messages(roomId: String, limit: UInt64 = 50, from: String? = nil) async throws -> MessageBatch {
@@ -415,24 +462,104 @@ public actor MatrixClient {
         }.value
     }
 
-    public func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
+    public func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws -> String? {
         let ffi = self.ffi
-        try await runBlocking {
-            try ffi.timelineSendMessage(roomId: roomId, body: body, mentions: mentions)
+        return try await runBlocking {
+            try ffi.startTimelineAt(roomId: roomId, eventId: eventId, listener: listener)
         }.value
     }
 
-    public func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws {
+    public func startThread(roomId: String, rootEventId: String, listener: ParlotteTimelineListener) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.timelineSendReply(roomId: roomId, inReplyTo: inReplyTo, body: body, mentions: mentions)
+            try ffi.startThread(roomId: roomId, rootEventId: rootEventId, listener: listener)
         }.value
     }
 
-    public func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws {
+    public func stopThread() async {
+        let ffi = self.ffi
+        try? await runBlocking { ffi.stopThread() }.value
+    }
+
+    public func paginateThreadBack(roomId: String, rootEventId: String, numEvents: UInt16) async throws -> Bool {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.paginateThreadBack(roomId: roomId, rootEventId: rootEventId, numEvents: numEvents)
+        }.value
+    }
+
+    public func latestMessageId(roomId: String) async throws -> String? {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.latestMessageId(roomId: roomId)
+        }.value
+    }
+
+    public func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.paginateTimelineForward(roomId: roomId, numEvents: numEvents)
+        }.value
+    }
+
+    public func startPinnedTimeline(roomId: String, listener: ParlotteTimelineListener) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.timelineToggleReaction(roomId: roomId, targetEventId: targetEventId, key: key)
+            try ffi.startPinnedTimeline(roomId: roomId, listener: listener)
+        }.value
+    }
+
+    public func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.setMessagePinned(roomId: roomId, eventId: eventId, pinned: pinned)
+        }.value
+    }
+
+    public func canPinMessages(roomId: String) async throws -> Bool {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.canPinMessages(roomId: roomId)
+        }.value
+    }
+
+    public func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime? {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.eventAtTime(roomId: roomId, timestampMs: timestampMs)
+        }.value
+    }
+
+    public func timelineSendMessage(roomId: String, thread: String?, body: String, isEmote: Bool, mentions: [String], images: [PackImage]) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.timelineSendMessage(roomId: roomId, thread: thread, body: body, isEmote: isEmote, mentions: mentions, images: images)
+        }.value
+    }
+
+    public func timelineSendReply(roomId: String, thread: String?, inReplyTo: String, body: String, isEmote: Bool, mentions: [String], images: [PackImage]) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.timelineSendReply(roomId: roomId, thread: thread, inReplyTo: inReplyTo, body: body, isEmote: isEmote, mentions: mentions, images: images)
+        }.value
+    }
+
+    public func timelineSendSticker(roomId: String, thread: String?, inReplyTo: String?, image: PackImage) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.timelineSendSticker(roomId: roomId, thread: thread, inReplyTo: inReplyTo, image: image)
+        }.value
+    }
+
+    public func imagePacks(roomId: String) async throws -> [ImagePack] {
+        let ffi = self.ffi
+        return try await runBlocking { try ffi.imagePacks(roomId: roomId) }.value
+    }
+
+    public func timelineToggleReaction(roomId: String, thread: String?, targetEventId: String, key: String) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.timelineToggleReaction(roomId: roomId, thread: thread, targetEventId: targetEventId, key: key)
         }.value
     }
 

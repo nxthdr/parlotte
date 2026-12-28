@@ -85,6 +85,30 @@ struct ContentView: View {
     }
 }
 
+/// The room, and the open thread next to it; or over it, in a narrow window.
+private struct RoomWithThread: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        GeometryReader { geometry in
+            let isNarrow = geometry.size.width < ThreadView.width + 360
+            ZStack(alignment: .trailing) {
+                RoomDetailView()
+                    .padding(.trailing, appState.thread == nil || isNarrow ? 0 : ThreadView.width)
+                if let thread = appState.thread {
+                    ThreadView(thread: thread)
+                        .frame(width: isNarrow ? geometry.size.width : ThreadView.width)
+                        .overlay(alignment: .leading) {
+                            if !isNarrow { Rectangle().fill(AppColor.border).frame(width: 1) }
+                        }
+                        .id(thread.id)
+                }
+            }
+            .onChange(of: isNarrow, initial: true) { appState.isThreadCoveringRoom = isNarrow }
+        }
+    }
+}
+
 struct MainView: View {
     @Environment(AppState.self) private var appState
 
@@ -99,8 +123,7 @@ struct MainView: View {
                 .opacity(0.3)
 
             if let roomId = appState.selectedRoomId {
-                RoomDetailView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                RoomWithThread()
                     .id(roomId)
             } else {
                 // Empty state
@@ -119,6 +142,18 @@ struct MainView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { appState.search != nil },
+            set: { if !$0 { appState.closeSearch() } }
+        )) {
+            SearchView()
+                .environment(appState)
+        }
+        // What arrived meanwhile is on screen now.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appState.acknowledgeLatestMessage()
+            Task { await appState.acknowledgeThreadReplies() }
         }
         .overlay {
             if appState.quickSwitcher != nil { QuickSwitcherView() }

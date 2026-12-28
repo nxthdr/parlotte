@@ -39,9 +39,38 @@ enum DebugJSON {
                 "highlighted": opt(s.quickSwitcher?.highlighted(in: s.quickSwitcherResults)?.displayName),
             ] as [String: Any],
             "composer": composer(s),
-            "messages": s.messages.map { message($0, hidden: hidden.contains($0.sender)) },
+            "messages": s.messages.map { message($0, s, hidden: hidden.contains($0.sender)) },
             "hasMoreMessages": s.hasMoreMessages,
             "isLoadingMoreMessages": s.isLoadingMoreMessages,
+            // After jump_to: an older part of the room is shown.
+            "isShowingHistory": s.isShowingHistory,
+            "hasNewerMessages": s.hasNewerMessages,
+            "highlightedEventId": opt(s.highlightedEventId),
+            "details": details(s.messageDetails),
+            "search": search(s.search),
+            "imagePacks": s.imagePacks.map { pack in
+                ["name": pack.name, "images": pack.images.map(\.shortcode)] as [String: Any]
+            },
+            "recording": recording(s.voiceDraft),
+            "playback": playback(s.audioPlayer),
+            "thread": s.thread.map { thread in
+                [
+                    "rootEventId": thread.rootEventId,
+                    "messages": thread.loaded.map { message($0, s, hidden: s.ignoredUsers.contains($0.sender)) },
+                    "hasMoreMessages": thread.hasMoreMessages,
+                    "scrollTarget": opt(thread.scrollTarget?.eventId),
+                ] as [String: Any]
+            } ?? NSNull(),
+            "linkPreviewsEnabled": s.linkPreviewsEnabled,
+            "linkPreviews": s.visibleMessages.compactMap { message -> [String: Any]? in
+                guard let url = s.linkToPreview(in: message), let page = s.linkPreview(for: url).page else { return nil }
+                return ["eventId": message.eventId, "url": url.absoluteString, "title": page.title, "image": opt(page.image)]
+            },
+            "pins": [
+                "messages": s.pinnedMessages.map { message($0, s) },
+                "shown": opt(s.shownPin?.eventId),
+                "canPin": s.pins.canPin,
+            ] as [String: Any],
             "typingUsers": s.typingUsers,
             "currentRoomTypingUsers": s.currentRoomTypingUsers,
             "ignoredUsers": hidden.sorted(),
@@ -87,7 +116,7 @@ enum DebugJSON {
         }
     }
 
-    static func message(_ m: MessageInfo, hidden: Bool = false) -> [String: Any] {
+    @MainActor static func message(_ m: MessageInfo, _ s: AppState, hidden: Bool = false) -> [String: Any] {
         [
             "eventId": m.eventId,
             "sender": m.sender,
@@ -102,9 +131,72 @@ enum DebugJSON {
             "isHidden": hidden,
             "repliedToEventId": opt(m.repliedToEventId),
             "reactions": m.reactions.map { ["eventId": $0.eventId, "key": $0.key, "sender": $0.sender] },
+            // Up to here they've read; not the sender nor the user.
+            "readBy": m.readBy.map(\.userId),
+            "thread": m.thread.map {
+                ["replyCount": $0.replyCount, "latestSender": opt($0.latestSender), "latestBody": opt($0.latestBody)] as [String: Any]
+            } ?? NSNull(),
+            "images": images(in: m, s),
+            "audio": m.audio.map {
+                ["durationMs": opt($0.durationMs), "waveform": $0.waveform.map(Double.init)] as [String: Any]
+            } ?? NSNull(),
             "mediaMimeType": opt(m.mediaMimeType),
             "mediaSize": opt(m.mediaSize),
         ]
+    }
+
+    /// A message's custom emoji, or its sticker.
+    @MainActor private static func images(in m: MessageInfo, _ s: AppState) -> [[String: Any]] {
+        if m.messageType == "sticker", let source = m.mediaSource {
+            return [["name": m.body, "isLoaded": s.remoteImage(source, size: .sticker).image != nil]]
+        }
+        let emotes = MessageRenderCache.attributedString(for: m.formattedBody)?.emotes ?? []
+        return emotes.map { ["name": $0.name, "isLoaded": s.remoteImage($0.url, size: .emoji).image != nil] }
+    }
+
+    static func recording(_ draft: VoiceDraft?) -> Any {
+        guard let draft else { return NSNull() }
+        return [
+            "place": draft.place == .thread ? "thread" : "room",
+            "durationMs": draft.durationMs,
+            "isSending": draft.isSending,
+            "problem": opt(draft.problem),
+        ] as [String: Any]
+    }
+
+    @MainActor static func playback(_ player: AudioPlayer) -> [String: Any] {
+        [
+            "isPlaying": player.isPlaying,
+            "isLoading": player.isLoading,
+            "positionMs": Int(player.position * 1000),
+            "durationMs": Int(player.duration * 1000),
+            "failed": player.failed != nil,
+        ]
+    }
+
+    static func search(_ search: MessageSearch?) -> Any {
+        guard let search else { return NSNull() }
+        return [
+            "text": search.text,
+            "resultsText": search.resultsText,
+            "roomId": opt(search.roomId),
+            "results": search.results.map {
+                ["eventId": $0.eventId, "roomId": $0.roomId, "sender": $0.sender, "body": $0.body] as [String: Any]
+            },
+            "hasMore": search.hasMore,
+            "isComplete": opt(search.coverage?.isComplete),
+            "hasUndecrypted": opt(search.coverage?.hasUndecrypted),
+            "problem": opt(search.problem),
+        ] as [String: Any]
+    }
+
+    static func details(_ d: MessageDetails?) -> Any {
+        guard let d else { return NSNull() }
+        return [
+            "eventId": d.message.eventId,
+            "reactions": d.reactions.map { ["key": $0.key, "senders": $0.senders] as [String: Any] },
+            "readers": opt(d.readers?.map(\.userId)),
+        ] as [String: Any]
     }
 
     static func member(_ m: RoomMemberInfo) -> [String: Any] {
@@ -121,11 +213,14 @@ enum DebugJSON {
     }
 
     @MainActor
-    static func composer(_ s: AppState) -> [String: Any] {
+    static func composer(_ s: AppState, in place: ComposerPlace = .room) -> [String: Any] {
         [
-            "text": s.composer.text,
-            "suggestions": s.mentionSuggestions.map(\.userId),
-            "highlighted": opt(s.highlightedMention?.userId),
+            "text": s[composer: place].text,
+            "isPickingImage": s[composer: place].isPickingImage,
+            "suggestions": s.composerSuggestions(in: place).map(\.id),
+            "highlighted": opt(s.highlightedSuggestion(in: place)?.id),
+            "problem": opt(s[composer: place].problem ?? s.problem),
+            "isConfirmingLeave": s.isConfirmingLeave,
         ]
     }
 

@@ -496,9 +496,10 @@ mod tests {
     #[test]
     fn search_users_finds_registered_user() {
         require_synapse();
-        // Register the searchee with a distinctive localpart so the directory
-        // match is unambiguous.
+        // Search for the whole localpart: a server that saw many runs has more
+        // "searchtarget" users than one page of results.
         let (target, target_id) = register_and_login("searchtarget");
+        let localpart = target_id[1..target_id.find(':').unwrap()].to_owned();
         target.sync_once().unwrap();
 
         let (searcher, _id) = register_and_login("searcher");
@@ -507,7 +508,7 @@ mod tests {
         // few times to absorb indexing lag.
         let mut found = false;
         for _ in 0..10 {
-            let results = searcher.search_users("searchtarget", 10).unwrap();
+            let results = searcher.search_users(&localpart, 10).unwrap();
             if results.iter().any(|u| u.user_id == target_id) {
                 found = true;
                 break;
@@ -645,6 +646,7 @@ mod tests {
         alice
             .send_attachment(
                 &room_id,
+                None,
                 "pixel.png",
                 "image/png",
                 payload.clone(),
