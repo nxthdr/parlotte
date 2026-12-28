@@ -223,4 +223,57 @@ struct RoomToolsScenarios {
             try #require(try await alice.string("composer.problem") != nil)
         }
     }
+
+    @Test("Search finds encrypted messages, follows edits and deletions, and goes back through history")
+    func search() async throws {
+        try await E2EWorld.run("search") { w in
+            let (alice, bob) = try await w.pair()
+            let plans = try await w.sharedRoom("Plans", owner: alice, member: bob)
+            let other = try await w.sharedRoom("Other", owner: alice, member: bob)
+            try await alice.open(plans)
+            try #require(try await alice.bool("rooms.0.isEncrypted") == true)
+            for body in ["Meet at the café tomorrow", "Bring umbrellas", "unrelated"] {
+                try await alice.cmd("send_message", ["room": plans, "body": body])
+            }
+            func search(_ text: String, finds bodies: [String], everywhere: Bool = false) async throws {
+                try await eventually("\(text) to find \(bodies)") {
+                    try await bob.cmd("search", ["text": "", "everywhere": everywhere])
+                    try await bob.cmd("search", ["text": text])
+                    try await bob.wait("search.resultsText", "eq", text)
+                    return try await bob.strings("search.results.*.body") == bodies
+                }
+            }
+
+            // Bob is in another room, so these only came in through sync.
+            try await search("CAFE tom", finds: ["Meet at the café tomorrow"], everywhere: true)
+            try await search("cafe", finds: [])
+            try await search("umbr", finds: ["Bring umbrellas"], everywhere: true)
+            try await bob.cmd("search", ["action": "open", "index": 0])
+            try await bob.wait("selectedRoomId", "eq", plans)
+            let event = try #require(try await alice.string("messages.1.eventId"))
+            try await staysOnScreen(event, in: bob)
+
+            try await alice.cmd("edit", ["match": "umbrellas", "body": "Bring sunscreen"])
+            try await search("sunscreen", finds: ["Bring sunscreen"])
+            try await search("umbrellas", finds: [])
+            try await alice.cmd("delete", ["match": "sunscreen"])
+            try await search("sunscreen", finds: [])
+
+            // Skipped by sync while Bob is away, it's found in the history.
+            try await bob.cmd("select_room", ["room": other])
+            bob.quit()
+            try await alice.cmd("send_message", ["room": plans, "body": "the needle"])
+            let hay = Array(repeating: "hay", count: 200).joined(separator: " ")
+            for _ in 1...120 { try await alice.cmd("send_message", ["room": plans, "body": hay]) }
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+            try await bob.restart()
+            try await bob.wait("rooms.*.id", "contains", plans)
+            try await bob.open(plans)
+            try await bob.cmd("search", ["text": "needle"])
+            try await bob.wait("search.resultsText", "eq", "needle")
+            try #require(try await bob.strings("search.results.*.body").isEmpty)
+            try await bob.cmd("search", ["action": "older"], timeout: 30)
+            try await bob.wait("search.results.*.body", "eq", ["the needle"])
+        }
+    }
 }

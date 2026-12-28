@@ -94,7 +94,10 @@ struct ParlotteApp: App {
         }
         .defaultSize(ContentView.initialSize(hasSavedSession: appState.hasSavedSession))
         .windowStyle(.hiddenTitleBar)
-        .commands { QuickSwitcherCommands(appState: appState) }
+        .commands {
+            QuickSwitcherCommands(appState: appState)
+            SearchCommands(appState: appState)
+        }
     }
 
     /// Before the window had an id, SwiftUI saved its frame under the root

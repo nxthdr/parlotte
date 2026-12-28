@@ -120,6 +120,13 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .sheet(isPresented: Binding(
+            get: { appState.search != nil },
+            set: { if !$0 { appState.closeSearch() } }
+        )) {
+            SearchView()
+                .environment(appState)
+        }
         // What arrived meanwhile is on screen now.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             appState.acknowledgeLatestMessage()

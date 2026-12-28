@@ -33,7 +33,7 @@ in the code, CLAUDE.md and git history.
 - [ ] Voice messages
 - [ ] Threads
 - [x] Pinned messages
-- [ ] Message search
+- [x] Message search
 - [ ] URL previews (opt-in)
 - [x] Reaction and read-receipt viewers
 - [ ] Custom emoji and stickers

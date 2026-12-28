@@ -370,6 +370,24 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         try errorFor(publicRoomsError)
         return publicRoomsPages[since] ?? PublicRoomsPage(rooms: [], nextBatch: nil)
     }
+    var searchCalls: [(query: String, roomId: String?, limit: UInt32)] = []
+    /// What's found; the calls to `searchOlderMessages` add to it.
+    var searchResults: [SearchResult] = []
+    var olderSearchResults: [[SearchResult]] = []
+    var searchOlderError: Error?
+    func searchMessages(query: String, roomId: String?, limit: UInt32) async throws -> [SearchResult] {
+        searchCalls.append((query, roomId, limit))
+        return Array(searchResults.prefix(Int(limit)))
+    }
+    func searchCoverage(roomId: String) async throws -> SearchCoverage {
+        SearchCoverage(sinceMs: nil, isComplete: olderSearchResults.isEmpty, hasUndecrypted: false)
+    }
+    func searchOlderMessages(roomId: String) async throws -> SearchCoverage {
+        try errorFor(searchOlderError)
+        searchResults += olderSearchResults.removeFirst()
+        return SearchCoverage(sinceMs: 1, isComplete: olderSearchResults.isEmpty, hasUndecrypted: false)
+    }
+
     var joinRoomCalls: [String] = []
     var joinRoomError: Error?
     var joinRoomResult = "!joined:x.com"

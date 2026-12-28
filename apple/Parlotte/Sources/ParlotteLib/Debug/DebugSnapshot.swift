@@ -47,6 +47,7 @@ enum DebugJSON {
             "hasNewerMessages": s.hasNewerMessages,
             "highlightedEventId": opt(s.highlightedEventId),
             "details": details(s.messageDetails),
+            "search": search(s.search),
             "pins": [
                 "messages": s.pinnedMessages.map { message($0) },
                 "shown": opt(s.shownPin?.eventId),
@@ -117,6 +118,22 @@ enum DebugJSON {
             "mediaMimeType": opt(m.mediaMimeType),
             "mediaSize": opt(m.mediaSize),
         ]
+    }
+
+    static func search(_ search: MessageSearch?) -> Any {
+        guard let search else { return NSNull() }
+        return [
+            "text": search.text,
+            "resultsText": search.resultsText,
+            "roomId": opt(search.roomId),
+            "results": search.results.map {
+                ["eventId": $0.eventId, "roomId": $0.roomId, "sender": $0.sender, "body": $0.body] as [String: Any]
+            },
+            "hasMore": search.hasMore,
+            "isComplete": opt(search.coverage?.isComplete),
+            "hasUndecrypted": opt(search.coverage?.hasUndecrypted),
+            "problem": opt(search.problem),
+        ] as [String: Any]
     }
 
     static func details(_ d: MessageDetails?) -> Any {

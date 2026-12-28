@@ -104,6 +104,27 @@ public actor MatrixClient {
         }.value
     }
 
+    public func searchMessages(query: String, roomId: String?, limit: UInt32) async throws -> [SearchResult] {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.searchMessages(query: query, roomId: roomId, limit: limit)
+        }.value
+    }
+
+    public func searchCoverage(roomId: String) async throws -> SearchCoverage {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.searchCoverage(roomId: roomId)
+        }.value
+    }
+
+    public func searchOlderMessages(roomId: String) async throws -> SearchCoverage {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.searchOlderMessages(roomId: roomId)
+        }.value
+    }
+
     public func joinRoom(room: String) async throws -> String {
         let ffi = self.ffi
         return try await runBlocking {

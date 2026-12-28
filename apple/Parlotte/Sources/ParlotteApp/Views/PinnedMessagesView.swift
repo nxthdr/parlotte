@@ -83,7 +83,12 @@ struct PinnedMessagesView: View {
                     LazyVStack(spacing: Spacing.xs) {
                         ForEach(messages.reversed(), id: \.eventId) { message in
                             HStack(alignment: .top, spacing: Spacing.sm) {
-                                MessageSummaryRow(message: message) {
+                                MessageSummaryRow(
+                                    sender: message.sender,
+                                    senderName: appState.shownName(for: message.sender),
+                                    date: message.date,
+                                    text: AttributedString(message.body)
+                                ) {
                                     appState.isShowingPins = false
                                     Task { await appState.jumpToMessage(eventId: message.eventId) }
                                 }
@@ -113,27 +118,37 @@ struct PinnedMessagesView: View {
 
 /// A message in a list outside of its conversation; click to go there.
 struct MessageSummaryRow: View {
-    @Environment(AppState.self) private var appState
-    let message: MessageInfo
+    let sender: String
+    let senderName: String
+    let date: Date
+    let text: AttributedString
+    /// The room, when the list has messages of several.
+    var place: String?
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: Spacing.md) {
-                MemberAvatar(userId: message.sender, size: 28)
+                MemberAvatar(userId: sender, size: 28)
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                     HStack(spacing: Spacing.sm) {
-                        Text(appState.shownName(for: message.sender))
+                        Text(senderName)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(AppColor.textPrimary)
                             .lineLimit(1)
-                        Text(message.date, format: .dateTime.day().month().year().hour().minute())
+                        if let place {
+                            Text(place)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AppColor.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Text(date, format: .dateTime.day().month().year().hour().minute())
                             .font(.system(size: 11))
                             .foregroundStyle(AppColor.textTertiary)
                             .lineLimit(1)
                     }
-                    Text(message.body)
+                    Text(text)
                         .font(.system(size: 13))
                         .foregroundStyle(AppColor.textSecondary)
                         .lineLimit(3)

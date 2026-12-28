@@ -33,6 +33,7 @@ use crate::message::{
 use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
 use crate::recovery::RecoveryState;
 use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
+use crate::search::{SearchCoverage, SearchIndex, SearchResult};
 use crate::session::{SessionChangeEvent, SessionChangeListener};
 use crate::sync::{SyncListener, SyncManager};
 use crate::timeline::{TimelineListener, TimelineManager};
@@ -71,6 +72,7 @@ pub struct ParlotteClient {
     notification_modes: NotificationModes,
     /// Held while the pinned messages of a room are being changed.
     changing_pins: tokio::sync::Mutex<()>,
+    search_index: Arc<SearchIndex>,
 }
 
 type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
@@ -176,6 +178,7 @@ impl ParlotteClient {
             session_change_listener,
             notification_modes: NotificationModes::default(),
             changing_pins: tokio::sync::Mutex::new(()),
+            search_index: Arc::new(SearchIndex::open(store_path)),
         })
     }
 
@@ -444,10 +447,13 @@ impl ParlotteClient {
 
         // Subscribe here, not in the task, so nothing is missed before it runs.
         let mut rx = self.client().subscribe_to_session_changes();
+        let search_index = self.search_index.clone();
         let task = self.runtime.spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(matrix_sdk::SessionChange::UnknownToken(data)) => {
+                        // Logged out by the server: as in `logout`.
+                        search_index.wipe();
                         listener.on_session_change(SessionChangeEvent::UnknownToken {
                             soft_logout: data.soft_logout,
                         });
@@ -661,6 +667,8 @@ impl ParlotteClient {
     /// access/refresh tokens un-revoked at the provider.
     pub fn logout(&self) -> Result<()> {
         let client = self.client();
+        // Before asking the server, which may not answer.
+        self.search_index.wipe();
         self.runtime.block_on_large_stack(async {
             self.sync_manager.stop();
             client.logout().await.map_err(|e| ParlotteError::Auth {
@@ -1274,7 +1282,41 @@ impl ParlotteClient {
             .subscribe()
             .map_err(|e| ParlotteError::Unknown {
                 message: format!("failed to enable event cache: {e}"),
-            })
+            })?;
+        self.search_index.follow(self.client(), &self.runtime);
+        Ok(())
+    }
+
+    /// Search the messages this device knows, encrypted ones included, newest
+    /// first. In all rooms, unless `room_id` is given.
+    pub fn search_messages(
+        &self,
+        query: &str,
+        room_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        room_id.map(|id| self.room(id)).transpose()?;
+        self.runtime.block_on_large_stack(self.search_index.search(
+            self.client(),
+            query,
+            room_id,
+            limit,
+        ))
+    }
+
+    /// How much of a room's history `search_messages` covers.
+    pub fn search_coverage(&self, room_id: &str) -> Result<SearchCoverage> {
+        let room = self.room(room_id)?;
+        self.runtime
+            .block_on_large_stack(self.search_index.coverage(&room))
+    }
+
+    /// Extend `search_messages` to the next page of a room's history.
+    pub fn search_older_messages(&self, room_id: &str) -> Result<SearchCoverage> {
+        self.ensure_event_cache()?;
+        let room = self.room(room_id)?;
+        self.runtime
+            .block_on_large_stack(self.search_index.search_older(&room))
     }
 
     /// Perform a single sync cycle. Useful for tests and initial sync.
@@ -2869,6 +2911,7 @@ impl Drop for ParlotteClient {
         let timeline_manager = &self.timeline_manager;
         let pinned_timeline = &self.pinned_timeline;
         let active_verification = self.active_verification.clone();
+        let search_index = &self.search_index;
 
         self.runtime.block_on_large_stack(async move {
             // Stop sync and await the aborted loop so its Client clone is freed.
@@ -2877,6 +2920,7 @@ impl Drop for ParlotteClient {
             // Client clone (via its Room) that must be released in the runtime.
             timeline_manager.drain().await;
             pinned_timeline.drain().await;
+            search_index.drain().await;
             // Stop and reap the session-change subscription task likewise.
             if let Some(task) = session_task {
                 task.abort();
@@ -3083,6 +3127,15 @@ mod tests {
         let mut ops = room_ops();
         // join_room is excluded from the "not found" table (joining an
         // unknown room is a server call), but must still validate.
+        ops.push((
+            "search_messages",
+            op(|c, r| c.search_messages("a", Some(r), 1)),
+        ));
+        ops.push(("search_coverage", op(|c, r| c.search_coverage(r))));
+        ops.push((
+            "search_older_messages",
+            op(|c, r| c.search_older_messages(r)),
+        ));
         ops.push(("join_room", op(|c, r| c.join_room(r))));
         check_all(ops, "not-a-room-id", is_room, "invalid room ID");
     }

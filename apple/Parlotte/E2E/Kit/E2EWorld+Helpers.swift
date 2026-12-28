@@ -69,3 +69,14 @@ extension E2EWorld {
         return roomId
     }
 }
+
+/// In view, and still there once the rows around it are laid out and more
+/// history has loaded.
+public func staysOnScreen(_ event: String, in app: E2EApp) async throws {
+    for _ in 1...2 {
+        try await eventually("the message to be in view") {
+            (try await app.cmd("on_screen")["events"] as? [String])?.contains(event) ?? false
+        }
+        try await Task.sleep(for: .milliseconds(800))
+    }
+}

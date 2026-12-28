@@ -2836,6 +2836,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-ui",
  "mime",
+ "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

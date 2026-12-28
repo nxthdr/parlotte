@@ -43,6 +43,16 @@ struct RoomDetailView: View {
 
                     Spacer()
 
+                    Button { appState.openSearch() } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.body)
+                            .foregroundStyle(AppColor.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Search messages (⌘F)")
+
                     // Members pill
                     Button { showMembers = true } label: {
                         HStack(spacing: Spacing.xs) {

@@ -252,6 +252,25 @@ enum DebugCommands {
             s.jumpDate = a.bool("close") ? nil : Date()
             return [:]
         },
+        "search": Command(args: "[text] [everywhere=false] [action=older|more|open|close] [index] [room]", help: "Search messages: open, type, then go further back, show more, or open the result at index") { a, s in
+            try await selectIfGiven(a, s)
+            if s.search == nil || a.raw["everywhere"] != nil { s.openSearch(everywhere: a.bool("everywhere")) }
+            if let text = a.optString("text") { s.setSearchText(text) }
+            switch a.optString("action") {
+            case nil: break
+            case "older": await s.searchOlderMessages()
+            case "more": s.showMoreSearchResults()
+            case "open":
+                let index = Int(try a.optInt("index") ?? 0)
+                guard let results = s.search?.results, results.indices.contains(index) else {
+                    throw DebugError.badRequest("no such result")
+                }
+                await s.openSearchResult(results[index])
+            case "close": s.closeSearch()
+            default: throw DebugError.badRequest("action must be older, more, open or close")
+            }
+            return [:]
+        },
         "details": Command(args: "event|match|index|close=true [room]", help: "Open a message's details: who reacted, who read it") { a, s in
             try await selectIfGiven(a, s)
             s.detailsEventId = a.bool("close") ? nil : try await resolveMessage(a, s).eventId

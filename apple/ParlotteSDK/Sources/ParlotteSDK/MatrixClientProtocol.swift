@@ -14,6 +14,14 @@ public protocol MatrixClientProtocol: Sendable {
     func createDm(userId: String) async throws -> String
     func searchUsers(term: String, limit: UInt64) async throws -> [UserSearchResult]
     func publicRooms(search: String, since: String?, limit: UInt32) async throws -> PublicRoomsPage
+    /// Search the messages this Mac knows, newest first; in all rooms if
+    /// `roomId` is nil.
+    func searchMessages(query: String, roomId: String?, limit: UInt32) async throws -> [SearchResult]
+    /// How much of a room's history `searchMessages` covers.
+    func searchCoverage(roomId: String) async throws -> SearchCoverage
+    /// Extend `searchMessages` to the next page of a room's history.
+    func searchOlderMessages(roomId: String) async throws -> SearchCoverage
+
     /// Join a room by its ID or alias. Returns its ID.
     func joinRoom(room: String) async throws -> String
     func leaveRoom(roomId: String) async throws

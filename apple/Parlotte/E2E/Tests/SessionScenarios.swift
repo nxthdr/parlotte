@@ -76,6 +76,44 @@ struct EncryptionScenarios {
         }
     }
 
+    @Test("Search on a new device goes back through encrypted history as its keys arrive")
+    func searchOnNewDevice() async throws {
+        try await E2EWorld.run("search on new device") { w in
+            let user = try await w.user("alice")
+            let laptop = try await w.app(for: user, device: "laptop")
+            let enabled = try await laptop.cmd("enable_recovery")
+            let key = try #require(enabled["recoveryKey"] as? String)
+            try await laptop.wait("recovery.state", "eq", "enabled")
+            let created = try await laptop.cmd("create_room", ["name": "Diary"])
+            let room = try #require(created["roomId"] as? String)
+            try await laptop.cmd("send_message", ["room": room, "body": "dear diary"])
+            let filler = Array(repeating: "filler", count: 200).joined(separator: " ")
+            for _ in 1...120 { try await laptop.cmd("send_message", ["room": room, "body": filler]) }
+            try await laptop.wait("messages.*.isLocalEcho", "not_contains", true)
+
+            let phone = try await w.app(for: user, device: "phone")
+            try await phone.wait("rooms.*.id", "contains", room)
+            try await phone.open(room)
+            try await phone.cmd("search", ["text": "diary"])
+            try await phone.cmd("search", ["action": "older"], timeout: 60)
+            try await phone.wait("search.hasUndecrypted", "eq", true)
+            try #require(try await phone.strings("search.results.*.body").isEmpty)
+            try await phone.cmd("search", ["action": "close"])
+
+            let recovered = try await phone.cmd("recover", ["key": key])
+            try #require(recovered["accepted"] as? Bool == true)
+            try await eventually("the keys to unlock the first message", timeout: 30) {
+                try await phone.cmd("search", ["text": "diary"])
+                try await phone.cmd("search", ["action": "older"], timeout: 60)
+                try await phone.wait("search.resultsText", "eq", "diary")
+                let found = try await phone.strings("search.results.*.body") == ["dear diary"]
+                if !found { try await phone.cmd("search", ["action": "close"]) }
+                return found
+            }
+            try await phone.wait("search.hasUndecrypted", "eq", false)
+        }
+    }
+
     @Test("Two devices of one account verify each other with matching emojis")
     func sasSelfVerification() async throws {
         try await E2EWorld.run("sas self verification") { w in

@@ -9,6 +9,7 @@ pub mod message;
 pub mod notifications;
 pub mod recovery;
 pub mod room;
+pub mod search;
 pub mod session;
 mod stack;
 pub mod sync;
@@ -26,6 +27,7 @@ pub use message::{
 pub use notifications::RoomNotificationMode;
 pub use recovery::RecoveryState;
 pub use room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
+pub use search::{SearchCoverage, SearchResult};
 pub use session::{SessionChangeEvent, SessionChangeListener};
 pub use sync::SyncListener;
 pub use timeline::TimelineListener;

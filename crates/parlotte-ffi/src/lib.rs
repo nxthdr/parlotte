@@ -42,6 +42,38 @@ pub fn all_emoji() -> Vec<EmojiEntry> {
         .collect()
 }
 
+/// A message that matches a search.
+#[derive(uniffi::Record)]
+pub struct SearchResult {
+    pub event_id: String,
+    pub room_id: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub body: String,
+    pub timestamp_ms: u64,
+}
+
+/// How much of a room's history can be searched.
+#[derive(uniffi::Record)]
+pub struct SearchCoverage {
+    /// Everything since this time; nil if only what happened to be loaded.
+    pub since_ms: Option<u64>,
+    /// The whole history.
+    pub is_complete: bool,
+    /// Some messages can't be found because they can't be decrypted (yet).
+    pub has_undecrypted: bool,
+}
+
+impl From<parlotte_core::SearchCoverage> for SearchCoverage {
+    fn from(c: parlotte_core::SearchCoverage) -> Self {
+        Self {
+            since_ms: c.since_ms,
+            is_complete: c.is_complete,
+            has_undecrypted: c.has_undecrypted,
+        }
+    }
+}
+
 use parlotte_core::{
     EmojiInfo as CoreEmojiInfo, LoginMethods as CoreLoginMethods,
     MatrixSessionData as CoreMatrixSessionData, MessageBatch as CoreMessageBatch,
@@ -758,6 +790,40 @@ impl ParlotteClientFFI {
 
     pub fn invite_user(&self, room_id: String, user_id: String) -> Result<(), ParlotteError> {
         Ok(self.inner.invite_user(&room_id, &user_id)?)
+    }
+
+    /// Search the messages this device knows, newest first; in all rooms if
+    /// `room_id` is nil.
+    pub fn search_messages(
+        &self,
+        query: String,
+        room_id: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<SearchResult>, ParlotteError> {
+        let found = self
+            .inner
+            .search_messages(&query, room_id.as_deref(), limit as usize)?;
+        Ok(found
+            .into_iter()
+            .map(|r| SearchResult {
+                event_id: r.event_id,
+                room_id: r.room_id,
+                sender: r.sender,
+                sender_name: r.sender_name,
+                body: r.body,
+                timestamp_ms: r.timestamp_ms,
+            })
+            .collect())
+    }
+
+    /// How much of a room's history `search_messages` covers.
+    pub fn search_coverage(&self, room_id: String) -> Result<SearchCoverage, ParlotteError> {
+        Ok(self.inner.search_coverage(&room_id)?.into())
+    }
+
+    /// Extend `search_messages` to the next page of a room's history.
+    pub fn search_older_messages(&self, room_id: String) -> Result<SearchCoverage, ParlotteError> {
+        Ok(self.inner.search_older_messages(&room_id)?.into())
     }
 
     /// Join a room by its ID or alias. Returns its ID.

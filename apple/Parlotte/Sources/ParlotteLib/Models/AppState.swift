@@ -169,6 +169,7 @@ public final class AppState {
             jumpDate = nil
             pins = PinnedMessages()
             detailsEventId = nil
+            search = nil
             problem = nil
             isConfirmingLeave = false
             composer = Composer()
@@ -241,6 +242,9 @@ public final class AppState {
     /// timeline snapshots doesn't fire a receipt on every redraw.
     private var lastReceiptEventId: String?
     private var lastTimelineId = 0
+
+    /// The message search, while it's open; see AppState+Search.swift.
+    public internal(set) var search: MessageSearch?
 
     /// Why something just done in the open room failed, for a few seconds.
     public var problem: String?
