@@ -132,15 +132,19 @@ struct MessageScrollView<Content: View>: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if isAway || history != nil {
-                    JumpToLatestButton {
-                        if let history { history.returnToLatest() } else { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+                ZStack {
+                    if isAway || history != nil {
+                        JumpToLatestButton {
+                            if let history { history.returnToLatest() } else { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+                        }
+                            .padding(Spacing.lg)
+                            .transition(.opacity)
                     }
-                        .padding(Spacing.lg)
-                        .transition(.opacity)
                 }
+                // Not on the list: its height would change gradually too when
+                // a page lands in the same update, and the position is lost.
+                .animation(.easeOut(duration: 0.15), value: isAway)
             }
-            .animation(.easeOut(duration: 0.15), value: isAway)
             .onScrollPhaseChange { _, phase in
                 isScrolling = phase.isScrolling
             }

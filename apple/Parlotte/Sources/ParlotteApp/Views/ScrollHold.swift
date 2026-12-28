@@ -29,6 +29,11 @@ struct ScrollHold: NSViewRepresentable {
         private var settled = MessageRowLayout()
         private var observers: [any NSObjectProtocol] = []
         private var viewportHeight: CGFloat = 0
+        /// Where the reader is. Not always the clip view's offset: when the
+        /// list gets shorter, AppKit first moves someone near the end up to
+        /// the new end, and only then tells about the new height.
+        private var readerOffset: CGFloat = 0
+        private var documentHeight: CGFloat = 0
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -38,19 +43,34 @@ struct ScrollHold: NSViewRepresentable {
             observers = []
             guard window != nil, let scroll = enclosingScrollView, let document = scroll.documentView else { return }
             viewportHeight = scroll.contentView.bounds.height
-            observe(document) { $0.settle() }
-            observe(scroll.contentView) { $0.viewportResized() }
+            readerOffset = scroll.contentView.bounds.minY
+            documentHeight = document.frame.height
+            document.postsFrameChangedNotifications = true
+            scroll.contentView.postsFrameChangedNotifications = true
+            scroll.contentView.postsBoundsChangedNotifications = true
+            observe(NSView.frameDidChangeNotification, of: document) {
+                $0.documentHeight = $0.enclosingScrollView?.documentView?.frame.height ?? 0
+                $0.settle()
+            }
+            observe(NSView.frameDidChangeNotification, of: scroll.contentView) { $0.viewportResized() }
+            observe(NSView.boundsDidChangeNotification, of: scroll.contentView) { $0.scrolled() }
             settle()
         }
 
-        private func observe(_ view: NSView, _ changed: @escaping @MainActor (HoldView) -> Void) {
-            view.postsFrameChangedNotifications = true
+        private func observe(
+            _ name: Notification.Name, of view: NSView, _ changed: @escaping @MainActor (HoldView) -> Void
+        ) {
             observers.append(NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification, object: view, queue: nil
+                forName: name, object: view, queue: nil
             ) { [weak self] _ in
                 // Posted synchronously by AppKit, on the main thread.
                 MainActor.assumeIsolated { if let self { changed(self) } }
             })
+        }
+
+        private func scrolled() {
+            guard let scroll = enclosingScrollView, scroll.documentView?.frame.height == documentHeight else { return }
+            readerOffset = scroll.contentView.bounds.minY
         }
 
         /// The list got less room: the composer grew, a banner appeared, or
@@ -81,10 +101,22 @@ struct ScrollHold: NSViewRepresentable {
             let clip = scroll.contentView
             let old = settled
             settled = pending
-            // At the very bottom `defaultScrollAnchor` follows new content.
-            guard !followsBottom || clip.bounds.maxY < old.height - 1,
-                  let shift = pending.shift(from: old, readingAt: clip.bounds.minY), shift != 0 else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, clip.bounds.minY + shift)))
+            let now = clip.bounds.minY
+            let bottom = max(0, pending.height - clip.bounds.height)
+            let isClamped = readerOffset > now && abs(now - bottom) < 1
+            let offset = isClamped ? readerOffset : now
+            let wasAtBottom = offset + clip.bounds.height >= old.height - 1
+            // `defaultScrollAnchor` may have followed the list's end already.
+            let isAnchored = !isClamped && abs(now - bottom) < 1
+            let target: CGFloat
+            if followsBottom, wasAtBottom || isAnchored {
+                target = bottom
+            } else {
+                guard let shift = pending.shift(from: old, readingAt: offset) else { return }
+                target = max(0, offset + shift)
+            }
+            guard abs(target - now) >= 0.5 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
             scroll.reflectScrolledClipView(clip)
         }
 

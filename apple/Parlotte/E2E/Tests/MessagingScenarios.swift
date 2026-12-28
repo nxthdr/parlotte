@@ -164,7 +164,9 @@ struct MessagingScenarios {
             let moved = try #require(last["fromBottom"]) - (try #require(first["fromBottom"]))
             let sent = try #require(last["sent"])
             let (top, slowest) = (samples.compactMap { $0["fromTop"] }.min() ?? -1, zip(samples, samples.dropFirst()).map { $1["ms"]! - $0["ms"]! }.max() ?? -1)
-            try #require(abs(sent - moved) <= 2, "sent \(sent), moved \(moved), closest to top \(top), slowest frame \(slowest) ms")
+            let strays = zip(samples, samples.dropFirst()).filter { $1["sent"]! - $0["sent"]! != $1["fromBottom"]! - $0["fromBottom"]! }
+                .map { "\($0) then \($1)" }.joined(separator: "\n")
+            try #require(abs(sent - moved) <= 2, "sent \(sent), moved \(moved), closest to top \(top), slowest frame \(slowest) ms\n\(strays)")
         }
     }
 
@@ -336,7 +338,9 @@ struct MessagingScenarios {
             let moved = try #require(sample["fromBottom"]) - start
             let sent = try #require(sample["sent"])
             // The list may trail the fingers by a few 40 pt frames.
-            try #require((-2...200).contains(sent - moved), "sent \(sent), moved \(moved)")
+            let positions = samples.prefix { $0["ms"]! <= sample["ms"]! + 100 }.suffix(20)
+                .map { "\($0["ms"]!) ms: sent \($0["sent"]!), \($0["fromBottom"]!) from bottom, \($0["fromTop"]!) from top" }
+            try #require((-2...200).contains(sent - moved), "sent \(sent), moved \(moved)\n\(positions.joined(separator: "\n"))")
         }
         let end = try #require(samples.last)
         try #require(abs(try #require(end["sent"]) - (try #require(end["fromBottom"]) - start)) <= 2)
