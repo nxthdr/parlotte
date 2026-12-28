@@ -352,6 +352,48 @@ struct RoomToolsScenarios {
         }
     }
 
+    @Test("A voice message can be recorded, sent and played by the other user, in an encrypted room and in a thread")
+    func voiceMessages() async throws {
+        try await E2EWorld.run("voice messages") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Plans", owner: alice, member: bob)
+            try await alice.open(room)
+            try await bob.open(room)
+            try await alice.cmd("record", ["action": "start"])
+            try await alice.wait("recording.durationMs", "gte", 300)
+            try await alice.cmd("record", ["action": "cancel"])
+            try await alice.wait("recording.place", "missing")
+
+            /// Bob gets what alice records, and it can be played.
+            func record(thread: Bool, arrivesAt path: String) async throws {
+                try await alice.cmd("record", ["action": "start", "thread": thread])
+                try await alice.wait("recording.durationMs", "gte", 1500)
+                try await alice.cmd("record", ["action": "send"])
+                try await bob.wait("\(path).messageType", "eq", "voice")
+                let length = try #require(try await bob.int("\(path).audio.durationMs"))
+                try #require((1500..<10000).contains(length))
+                let event = try #require(try await bob.string("\(path).eventId"))
+                try await bob.cmd("play", ["event": event])
+                // What's in the file, not what the message says. (Whether it
+                // plays depends on the machine having a sound output.)
+                try await bob.wait("playback.durationMs", "gte", length - 20)
+                try await bob.wait("playback.durationMs", "lte", length + 20)
+            }
+            try await record(thread: false, arrivesAt: "messages.-1")
+            try #require(try await bob.int("messages.#") == 1)
+            let root = try #require(try await bob.string("messages.0.eventId"))
+            try await bob.cmd("thread", ["event": root])
+            try await alice.cmd("thread", ["event": root])
+            try await record(thread: true, arrivesAt: "thread.messages.1")
+            // An answer to a message.
+            try await alice.cmd("record", ["action": "start"])
+            try await alice.wait("recording.durationMs", "gte", 600)
+            try await alice.cmd("record", ["action": "send", "replyTo": root])
+            try await bob.wait("messages.1.repliedToEventId", "eq", root)
+            try #require(try await bob.int("messages.#") == 2)
+        }
+    }
+
     @Test("A thread from before this device was there counts and shows every reply")
     func olderThread() async throws {
         try await E2EWorld.run("older thread") { w in

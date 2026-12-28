@@ -219,6 +219,18 @@ public actor MatrixClient {
     }
 
     @discardableResult
+    public func sendVoiceMessage(
+        roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float]
+    ) async throws -> String {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.sendVoiceMessage(
+                roomId: roomId, thread: thread, inReplyTo: inReplyTo,
+                recording: recording, durationMs: durationMs, waveform: waveform
+            )
+        }.value
+    }
+
     public func sendAttachment(
         roomId: String,
         thread: String?,

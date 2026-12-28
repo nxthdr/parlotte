@@ -28,7 +28,9 @@ step_clippy()   { "$LOCK" cargo clippy -p parlotte-core -p parlotte-ffi -p parlo
 step_rust()     { "$LOCK" cargo test -p parlotte-core -p parlotte-ffi; }
 step_bindings() { ./scripts/build-apple.sh debug; }
 step_build()    { cd apple/Parlotte && "$LOCK" swift build ${SWIFT_JOBS[@]+"${SWIFT_JOBS[@]}"}; }
-step_swift()    { cd apple/Parlotte && "$LOCK" .build/debug/TestRunner; }
+# Not the login keychain: a run that dies leaves its test token there, and macOS
+# asks for the password in the next one, which waits for it.
+step_swift()    { cd apple/Parlotte && PARLOTTE_INSECURE_TEST_SECRETS=1 "$LOCK" .build/debug/TestRunner; }
 # Under the lock too: scenarios have timeouts that a parallel build would trip.
 step_e2e()      { ./scripts/synapse.sh up && cd apple/Parlotte && "$LOCK" .build/debug/E2ERunner; }
 step_integration() { ./scripts/run-integration-tests.sh --test-threads=1; }

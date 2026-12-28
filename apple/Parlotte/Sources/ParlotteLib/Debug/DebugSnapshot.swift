@@ -48,6 +48,8 @@ enum DebugJSON {
             "highlightedEventId": opt(s.highlightedEventId),
             "details": details(s.messageDetails),
             "search": search(s.search),
+            "recording": recording(s.voiceDraft),
+            "playback": playback(s.audioPlayer),
             "thread": s.thread.map { thread in
                 [
                     "rootEventId": thread.rootEventId,
@@ -131,8 +133,31 @@ enum DebugJSON {
             "thread": m.thread.map {
                 ["replyCount": $0.replyCount, "latestSender": opt($0.latestSender), "latestBody": opt($0.latestBody)] as [String: Any]
             } ?? NSNull(),
+            "audio": m.audio.map {
+                ["durationMs": opt($0.durationMs), "waveform": $0.waveform.map(Double.init)] as [String: Any]
+            } ?? NSNull(),
             "mediaMimeType": opt(m.mediaMimeType),
             "mediaSize": opt(m.mediaSize),
+        ]
+    }
+
+    static func recording(_ draft: VoiceDraft?) -> Any {
+        guard let draft else { return NSNull() }
+        return [
+            "place": draft.place == .thread ? "thread" : "room",
+            "durationMs": draft.durationMs,
+            "isSending": draft.isSending,
+            "problem": opt(draft.problem),
+        ] as [String: Any]
+    }
+
+    @MainActor static func playback(_ player: AudioPlayer) -> [String: Any] {
+        [
+            "isPlaying": player.isPlaying,
+            "isLoading": player.isLoading,
+            "positionMs": Int(player.position * 1000),
+            "durationMs": Int(player.duration * 1000),
+            "failed": player.failed != nil,
         ]
     }
 

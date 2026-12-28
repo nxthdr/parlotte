@@ -16,7 +16,7 @@ struct ComposerView: View {
     }
 
     private var problem: String? {
-        appState[composer: place].problem ?? (place == .room || appState.isThreadCoveringRoom ? appState.problem : nil)
+        (appState.voiceDraft?.place == place ? appState.voiceDraft?.problem : nil) ?? appState[composer: place].problem ?? (place == .room || appState.isThreadCoveringRoom ? appState.problem : nil)
     }
 
     var body: some View {
@@ -61,69 +61,14 @@ struct ComposerView: View {
                     .padding(.top, Spacing.xs)
             }
 
-            HStack(alignment: .bottom, spacing: Spacing.sm) {
-                Button { attachFile() } label: {
-                    Image(systemName: "paperclip")
-                        .font(.body)
-                        .foregroundStyle(AppColor.textSecondary)
+            Group {
+                if let draft = appState.voiceDraft, draft.place == place {
+                    RecordingRow(draft: draft, replyingTo: $replyingTo)
+                } else {
+                    messageRow
                 }
-                .buttonStyle(.plain)
-                .help("Attach file")
-
-                TextField(placeholder, text: Bindable(appState)[composer: place].text, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.messageBody)
-                    .lineLimit(1...8)
-                    .focused($isFocused)
-                    // Wait a moment: focus set while the quick switcher is
-                    // still closing, or before this field is on screen
-                    // (the room just opened), is lost.
-                    .task(id: appState.composerToFocus) {
-                        guard appState.composerToFocus == place,
-                              (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-                        isFocused = true
-                        if appState.composerToFocus == place { appState.composerToFocus = nil }
-                    }
-                    .onSubmit {
-                        if appState.completeSuggestion(in: place) {
-                            isFocused = true
-                        } else {
-                            send()
-                        }
-                    }
-                    .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
-                        guard let suggestion = appState.highlightedSuggestion(in: place) else { return .ignored }
-                        switch press.key {
-                        case .upArrow: appState.moveSuggestionHighlight(by: -1, in: place)
-                        case .downArrow: appState.moveSuggestionHighlight(by: 1, in: place)
-                        case .tab: appState.pickSuggestion(suggestion, in: place)
-                        default: appState.dismissSuggestions(in: place)
-                        }
-                        return .handled
-                    }
-                    .task(id: appState.isTypingMention(in: place)) {
-                        if appState.isTypingMention(in: place) { await appState.loadMentionCandidates(in: place) }
-                    }
-                    .onChange(of: appState[composer: place].text) { oldValue, newValue in
-                        appState.finishShortcode(in: place)
-                        let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        if wasEmpty && !isEmpty {
-                            Task { await appState.sendTypingNotice(isTyping: true) }
-                        } else if !wasEmpty && isEmpty {
-                            Task { await appState.sendTypingNotice(isTyping: false) }
-                        }
-                    }
-
-                let canSend = !appState[composer: place].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button { send() } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(canSend ? AppColor.accent : AppColor.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
             }
+            .frame(minHeight: 20)
             .padding(.horizontal, Spacing.md)
             .padding(.vertical, Spacing.sm)
             .background(
@@ -137,6 +82,78 @@ struct ComposerView: View {
             .padding(.horizontal, Spacing.md)
             .padding(.bottom, Spacing.md)
             .padding(.top, Spacing.sm)
+        }
+    }
+
+    private var messageRow: some View {
+        HStack(alignment: .bottom, spacing: Spacing.sm) {
+            Button { attachFile() } label: {
+                Image(systemName: "paperclip")
+                    .font(.body)
+                    .foregroundStyle(AppColor.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("Attach file")
+
+            TextField(placeholder, text: Bindable(appState)[composer: place].text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.messageBody)
+                .lineLimit(1...8)
+                .focused($isFocused)
+                // Wait a moment: focus set while the quick switcher is
+                // still closing, or before this field is on screen
+                // (the room just opened), is lost.
+                .task(id: appState.composerToFocus) {
+                    guard appState.composerToFocus == place,
+                          (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+                    isFocused = true
+                    if appState.composerToFocus == place { appState.composerToFocus = nil }
+                }
+                .onSubmit {
+                    if appState.completeSuggestion(in: place) {
+                        isFocused = true
+                    } else {
+                        send()
+                    }
+                }
+                .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
+                    guard let suggestion = appState.highlightedSuggestion(in: place) else { return .ignored }
+                    switch press.key {
+                    case .upArrow: appState.moveSuggestionHighlight(by: -1, in: place)
+                    case .downArrow: appState.moveSuggestionHighlight(by: 1, in: place)
+                    case .tab: appState.pickSuggestion(suggestion, in: place)
+                    default: appState.dismissSuggestions(in: place)
+                    }
+                    return .handled
+                }
+                .task(id: appState.isTypingMention(in: place)) {
+                    if appState.isTypingMention(in: place) { await appState.loadMentionCandidates(in: place) }
+                }
+                .onChange(of: appState[composer: place].text) { oldValue, newValue in
+                    appState.finishShortcode(in: place)
+                    let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if wasEmpty && !isEmpty {
+                        Task { await appState.sendTypingNotice(isTyping: true) }
+                    } else if !wasEmpty && isEmpty {
+                        Task { await appState.sendTypingNotice(isTyping: false) }
+                    }
+                }
+
+            let canSend = !appState[composer: place].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            Button {
+                if canSend { send() } else { Task { await appState.startRecording(in: place) } }
+            } label: {
+                Image(systemName: canSend ? "arrow.up.circle.fill" : "mic")
+                    .font(.system(size: canSend ? 18 : 16))
+                    .foregroundStyle(canSend ? AppColor.accent : AppColor.textSecondary)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            // One recording at a time.
+            .disabled(!canSend && appState.voiceDraft != nil)
+            .help(canSend ? "Send" : "Record a voice message")
+            .accessibilityLabel(canSend ? "Send" : "Record a voice message")
         }
     }
 

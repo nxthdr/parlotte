@@ -39,6 +39,8 @@ public protocol MatrixClientProtocol: Sendable {
     func sendReadReceipt(roomId: String, eventId: String) async throws
     func sendTypingNotice(roomId: String, isTyping: Bool) async throws
     @discardableResult
+    /// `recording` is Opus in a CAF file, `waveform` its levels from 0 to 1.
+    func sendVoiceMessage(roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float]) async throws -> String
     func sendAttachment(roomId: String, thread: String?, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String
     func downloadMedia(mxcUri: String) async throws -> Data
     /// Ask the homeserver about a link in a room; nil if there is nothing to

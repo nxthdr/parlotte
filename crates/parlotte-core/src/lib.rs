@@ -16,14 +16,15 @@ pub mod sync;
 pub mod timeline;
 mod url_preview;
 pub mod verification;
+mod voice;
 
 pub use client::ParlotteClient;
 pub use devices::{DeviceInfo, SignOutAuth, SignOutOutcome};
 pub use emoji::{all_emoji, EmojiEntry};
 pub use error::ParlotteError;
 pub use message::{
-    EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData,
-    ReactionInfo, SessionInfo, SsoProvider, ThreadInfo, UserProfile,
+    AudioInfo, EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo,
+    OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, ThreadInfo, UserProfile,
 };
 pub use notifications::RoomNotificationMode;
 pub use recovery::RecoveryState;
@@ -36,3 +37,4 @@ pub use url_preview::UrlPreview;
 pub use verification::{
     EmojiInfo, VerificationListener, VerificationRequestInfo, VerificationState,
 };
+pub use voice::playable_audio;

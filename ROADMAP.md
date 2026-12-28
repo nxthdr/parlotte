@@ -30,7 +30,7 @@ in the code, CLAUDE.md and git history.
 - [x] Edit, delete, reply, reactions, typing indicators
 - [x] Rich text rendering
 - [x] Images and files (send, display, download)
-- [ ] Voice messages
+- [x] Voice messages
 - [x] Threads
 - [x] Pinned messages
 - [x] Message search

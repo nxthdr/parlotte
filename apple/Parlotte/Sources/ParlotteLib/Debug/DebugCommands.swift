@@ -182,6 +182,27 @@ enum DebugCommands {
             }
             return ["composer": DebugJSON.composer(s, in: place)]
         },
+        "record": Command(args: "action=start|send|cancel [thread=false] [replyTo=eventId] [room]", help: "Record a voice message (headless: a test tone), then send it or give it up") { a, s in
+            try await selectIfGiven(a, s)
+            switch try a.string("action") {
+            case "start": await s.startRecording(in: a.bool("thread") ? .thread : .room)
+            case "send": await s.sendRecording(replyingTo: a.raw["replyTo"] as? String)
+            case "cancel": s.cancelRecording()
+            default: throw DebugError.badRequest("action must be start, send or cancel")
+            }
+            return ["recording": DebugJSON.recording(s.voiceDraft)]
+        },
+        "play": Command(args: "event|match|index [at=0.5] [room]", help: "Play or pause a message's audio, or play from a point between 0 and 1 (headless: without sound)") { a, s in
+            try await selectIfGiven(a, s)
+            let target = try await resolveMessage(a, s)
+            guard target.audio != nil, let source = target.mediaSource else { throw DebugError.badRequest("not an audio message") }
+            if let at = (a.raw["at"] as? NSNumber)?.doubleValue {
+                await s.audioPlayer.seek(source, to: at)
+            } else {
+                await s.audioPlayer.toggle(source)
+            }
+            return ["playback": DebugJSON.playback(s.audioPlayer)]
+        },
         "thread": Command(args: "event|match|index|close=true [room]", help: "Open the thread that starts with a message, or close it; write in it with composer thread=true") { a, s in
             try await selectIfGiven(a, s)
             if a.bool("close") {

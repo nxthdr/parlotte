@@ -38,7 +38,7 @@ pub struct MessageInfo {
     pub body: String,
     /// HTML-formatted body, if the sender provided one.
     pub formatted_body: Option<String>,
-    /// The message type (e.g. "text", "image", "file", "video", "audio", "notice", "emote").
+    /// The message type (e.g. "text", "image", "file", "video", "audio", "voice", "notice", "emote").
     pub message_type: String,
     /// Unix timestamp in milliseconds when the message was sent (origin server ts).
     pub timestamp_ms: u64,
@@ -64,6 +64,16 @@ pub struct MessageInfo {
     /// The replies to this message in a thread of its own. Only known in a
     /// timeline, which leaves those replies out.
     pub thread: Option<ThreadInfo>,
+    /// For "audio" and "voice" messages. Only known in a timeline.
+    pub audio: Option<AudioInfo>,
+}
+
+/// What a message says about the sound it carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioInfo {
+    pub duration_ms: Option<u64>,
+    /// A few dozen levels from 0 to 1 to draw; empty if it has none.
+    pub waveform: Vec<f32>,
 }
 
 /// What a message shows of the thread it started.

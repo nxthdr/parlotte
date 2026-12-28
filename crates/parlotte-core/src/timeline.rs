@@ -33,7 +33,9 @@ use matrix_sdk_ui::timeline::{
     TimelineItem, TimelineItemContent,
 };
 
-use crate::client::{extract_body_and_formatted, extract_media_info, message_type_str};
+use crate::client::{
+    extract_audio_info, extract_body_and_formatted, extract_media_info, message_type_str,
+};
 use crate::error::{ParlotteError, Result};
 use crate::message::{MessageInfo, ReactionInfo, ReadReceipt, ThreadInfo};
 use crate::stack::BlockOnLargeStack;
@@ -663,6 +665,7 @@ fn timeline_item_to_message(item: &TimelineItem, replies: &ThreadReplies) -> Opt
                         reactions,
                         read_by: vec![],
                         thread,
+                        audio: extract_audio_info(msgtype),
                     })
                 }
                 MsgLikeKind::UnableToDecrypt(_) => Some(MessageInfo {

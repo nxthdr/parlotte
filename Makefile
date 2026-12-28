@@ -74,7 +74,7 @@ e2e: synapse ## End-to-end scenarios: real headless app instances vs local Synap
 
 .PHONY: test-swift
 test-swift: bindings-debug ## Run the Swift state-management tests (no Xcode)
-	cd $(APPLE_DIR) && $(LOCK) swift run TestRunner
+	cd $(APPLE_DIR) && PARLOTTE_INSECURE_TEST_SECRETS=1 $(LOCK) swift run TestRunner
 
 # ----------------------------------------------------------------------------
 # Run the app

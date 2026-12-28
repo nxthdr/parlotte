@@ -42,6 +42,12 @@ pub fn all_emoji() -> Vec<EmojiEntry> {
         .collect()
 }
 
+/// What Apple's frameworks need to play a message's audio.
+#[uniffi::export]
+pub fn playable_audio(data: Vec<u8>) -> Result<Vec<u8>, ParlotteError> {
+    Ok(parlotte_core::playable_audio(data)?)
+}
+
 /// A web page's own summary of itself.
 #[derive(uniffi::Record)]
 pub struct UrlPreview {
@@ -256,6 +262,17 @@ pub struct MessageInfo {
     /// The replies to this message in a thread of its own.
     #[uniffi(default = None)]
     pub thread: Option<ThreadInfo>,
+    /// For "audio" and "voice" messages.
+    #[uniffi(default = None)]
+    pub audio: Option<AudioInfo>,
+}
+
+/// What a message says about the sound it carries.
+#[derive(uniffi::Record)]
+pub struct AudioInfo {
+    pub duration_ms: Option<u64>,
+    /// Levels from 0 to 1 to draw; empty if it has none.
+    pub waveform: Vec<f32>,
 }
 
 /// What a message shows of the thread it started.
@@ -298,6 +315,10 @@ impl From<CoreMessageInfo> for MessageInfo {
                 reply_count: t.reply_count,
                 latest_sender: t.latest_sender,
                 latest_body: t.latest_body,
+            }),
+            audio: m.audio.map(|a| AudioInfo {
+                duration_ms: a.duration_ms,
+                waveform: a.waveform,
             }),
         }
     }
@@ -920,6 +941,26 @@ impl ParlotteClientFFI {
         is_typing: bool,
     ) -> Result<(), ParlotteError> {
         Ok(self.inner.send_typing_notice(&room_id, is_typing)?)
+    }
+
+    /// `recording`: Opus in a CAF file.
+    pub fn send_voice_message(
+        &self,
+        room_id: String,
+        thread: Option<String>,
+        in_reply_to: Option<String>,
+        recording: Vec<u8>,
+        duration_ms: u64,
+        waveform: Vec<f32>,
+    ) -> Result<String, ParlotteError> {
+        Ok(self.inner.send_voice_message(
+            &room_id,
+            thread.as_deref(),
+            in_reply_to.as_deref(),
+            &recording,
+            duration_ms,
+            &waveform,
+        )?)
     }
 
     #[allow(clippy::too_many_arguments)]

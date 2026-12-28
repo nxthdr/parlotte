@@ -45,6 +45,7 @@ struct ParlotteApp: App {
             // per launch and printed to stderr.
             let envToken = ProcessInfo.processInfo.environment["PARLOTTE_DEBUG_TOKEN"] ?? ""
             let token = envToken.count >= 16 ? envToken : AppState.randomToken(byteCount: 24)
+            if Self.isHeadless { state.useTestSound() }
             let server = DebugServer(appState: state, authToken: token)
             do {
                 // Port 0 = OS-assigned; report the real one (the e2e harness

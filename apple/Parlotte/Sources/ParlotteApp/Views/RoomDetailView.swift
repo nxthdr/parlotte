@@ -622,15 +622,18 @@ struct MessageBubble: View {
             }
 
             if isOwnMessage {
-                Button {
-                    editText = message.body
-                    isEditing = true
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.caption)
+                // Editing a file would replace it with text.
+                if message.mediaSource == nil {
+                    Button {
+                        editText = message.body
+                        isEditing = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit")
                 }
-                .buttonStyle(.plain)
-                .help("Edit")
 
                 Button { showDeleteConfirm = true } label: {
                     Image(systemName: "trash")
@@ -667,9 +670,8 @@ struct MessageBubble: View {
         case "video":
             Label(message.body, systemImage: "film")
                 .foregroundStyle(.secondary)
-        case "audio":
-            Label(message.body, systemImage: "waveform")
-                .foregroundStyle(.secondary)
+        case "audio", "voice":
+            if let audio = message.audio { AudioMessageView(message: message, audio: audio) }
         case "location":
             Label(message.body, systemImage: "location")
                 .foregroundStyle(.secondary)

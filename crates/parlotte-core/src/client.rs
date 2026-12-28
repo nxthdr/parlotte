@@ -1,4 +1,5 @@
 use crate::stack::BlockOnLargeStack;
+use matrix_sdk::attachment::{AttachmentConfig, AttachmentInfo};
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
@@ -8,11 +9,14 @@ use matrix_sdk::encryption::recovery::IdentityResetHandle;
 use matrix_sdk::encryption::{
     BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
 };
+use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::api::Direction;
-use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+use matrix_sdk::ruma::events::room::message::{
+    AddMentions, ReplyWithinThread, RoomMessageEventContent,
+};
 use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
@@ -27,8 +31,8 @@ use std::sync::Arc;
 use crate::checkpoint;
 use crate::error::{ParlotteError, Result};
 use crate::message::{
-    EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData,
-    ReactionInfo, SessionInfo, SsoProvider, UserProfile,
+    AudioInfo, EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo,
+    OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, UserProfile,
 };
 use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
 use crate::recovery::RecoveryState;
@@ -2087,12 +2091,7 @@ impl ParlotteClient {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<String> {
-        use matrix_sdk::attachment::{
-            AttachmentConfig, AttachmentInfo, BaseFileInfo, BaseImageInfo,
-        };
-        use matrix_sdk::room::reply::{EnforceThread, Reply};
-        use matrix_sdk::ruma::events::room::message::{AddMentions, ReplyWithinThread};
-        use matrix_sdk::ruma::UInt;
+        use matrix_sdk::attachment::{BaseFileInfo, BaseImageInfo};
 
         let mime: mime::Mime =
             mime_type
@@ -2113,21 +2112,58 @@ impl ParlotteClient {
         } else {
             AttachmentInfo::File(BaseFileInfo { size: size_uint })
         };
+        let reply = thread.map(in_thread).transpose()?;
+        self.send_media(room_id, reply, filename, &mime, data, info)
+    }
 
+    /// Send a voice message that every Matrix client can play. `recording` is
+    /// Opus in a CAF file, `waveform` its levels over time, from 0 to 1.
+    pub fn send_voice_message(
+        &self,
+        room_id: &str,
+        thread: Option<&str>,
+        in_reply_to: Option<&str>,
+        recording: &[u8],
+        duration_ms: u64,
+        waveform: &[f32],
+    ) -> Result<String> {
+        use matrix_sdk::attachment::BaseAudioInfo;
+
+        let data = crate::voice::ogg_from_caf(recording)?;
+        let info = AttachmentInfo::Voice(BaseAudioInfo {
+            duration: Some(std::time::Duration::from_millis(duration_ms)),
+            size: UInt::new(data.len() as u64),
+            waveform: Some(crate::voice::resample(waveform, 100)),
+        });
+        let mime = "audio/ogg".parse().expect("a valid type");
+        let reply = match in_reply_to {
+            Some(event_id) => Some(Reply {
+                event_id: parse_event_id(event_id)?,
+                enforce_thread: match thread {
+                    Some(_) => EnforceThread::Threaded(ReplyWithinThread::Yes),
+                    None => EnforceThread::MaybeThreaded,
+                },
+                add_mentions: AddMentions::Yes,
+            }),
+            None => thread.map(in_thread).transpose()?,
+        };
+        self.send_media(room_id, reply, "Voice message", &mime, data, info)
+    }
+
+    fn send_media(
+        &self,
+        room_id: &str,
+        reply: Option<Reply>,
+        filename: &str,
+        mime: &mime::Mime,
+        data: Vec<u8>,
+        info: AttachmentInfo,
+    ) -> Result<String> {
         let room = self.room(room_id)?;
-        let reply = thread
-            .map(|root| {
-                Ok::<_, ParlotteError>(Reply {
-                    event_id: parse_event_id(root)?,
-                    enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
-                    add_mentions: AddMentions::No,
-                })
-            })
-            .transpose()?;
         self.runtime.block_on_large_stack(async {
             let config = AttachmentConfig::new().info(info).reply(reply);
             let response = room
-                .send_attachment(filename.to_owned(), &mime, data, config)
+                .send_attachment(filename.to_owned(), mime, data, config)
                 .await
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to send attachment: {e}"),
@@ -2982,6 +3018,44 @@ pub(crate) fn extract_media_info(
     }
 }
 
+/// The levels to draw: enough for a row in the message list.
+const WAVEFORM_BARS: usize = 48;
+
+/// Puts what is sent in the thread that starts with `root`.
+fn in_thread(root: &str) -> Result<Reply> {
+    Ok(Reply {
+        event_id: parse_event_id(root)?,
+        enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+        add_mentions: AddMentions::No,
+    })
+}
+
+pub(crate) fn extract_audio_info(
+    msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
+) -> Option<AudioInfo> {
+    use matrix_sdk::ruma::events::room::message::{MessageType, UnstableAmplitude};
+
+    let MessageType::Audio(content) = msgtype else {
+        return None;
+    };
+    let details = content.audio.as_ref();
+    let duration = content
+        .info
+        .as_ref()
+        .and_then(|info| info.duration)
+        .or_else(|| details.map(|details| details.duration));
+    let levels: Vec<f32> = details
+        .map(|details| details.waveform.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|level| u64::from(level.get()) as f32 / f32::from(UnstableAmplitude::MAX))
+        .collect();
+    Some(AudioInfo {
+        duration_ms: duration.map(|duration| duration.as_millis() as u64),
+        waveform: crate::voice::resample(&levels, WAVEFORM_BARS),
+    })
+}
+
 /// Return a short string label for the message type.
 pub(crate) fn message_type_str(
     msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
@@ -2995,6 +3069,7 @@ pub(crate) fn message_type_str(
         MessageType::Image(_) => "image",
         MessageType::File(_) => "file",
         MessageType::Video(_) => "video",
+        MessageType::Audio(audio) if audio.voice.is_some() => "voice",
         MessageType::Audio(_) => "audio",
         MessageType::Location(_) => "location",
         _ => "unknown",
@@ -3206,6 +3281,10 @@ mod tests {
             ("url_preview", op(|c, r| c.url_preview(r, "https://x.com"))),
             ("event_at_time", op(|c, r| c.event_at_time(r, 0))),
             ("latest_message_id", op(|c, r| c.latest_message_id(r))),
+            (
+                "send_voice_message",
+                op(|c, r| c.send_voice_message(r, None, None, &crate::voice::silent_caf(), 1, &[])),
+            ),
             (
                 "start_thread",
                 op(|c, r| c.start_thread(r, EVENT, Arc::new(IgnoreTimeline))),

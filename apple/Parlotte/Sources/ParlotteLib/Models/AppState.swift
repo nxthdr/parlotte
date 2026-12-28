@@ -166,6 +166,7 @@ public final class AppState {
         didSet {
             guard thread?.id != oldValue?.id else { return }
             if let oldValue { threadDrafts[oldValue.rootEventId] = threadComposer.text.isEmpty ? nil : threadComposer }
+            if voiceDraft?.place == .thread { cancelRecording() }
             threadComposer = thread.flatMap { threadDrafts[$0.rootEventId] } ?? Composer()
         }
     }
@@ -173,6 +174,18 @@ public final class AppState {
     var threadComposer = Composer()
     /// What was left unsent in the room's other threads, by their first message.
     private var threadDrafts: [String: Composer] = [:]
+    /// The voice message being recorded; see AppState+Voice.swift.
+    public internal(set) var voiceDraft: VoiceDraft?
+    var voiceRecorder: VoiceRecorder?
+    /// Recorded, but not sent yet.
+    var finishedRecording: VoiceRecorder.Recording?
+    var makeSoundSource: @MainActor () -> any SoundSource = { Microphone() }
+    @ObservationIgnored public private(set) lazy var audioPlayer: AudioPlayer = {
+        let player = AudioPlayer()
+        player.canPlay = { [weak self] in self?.voiceRecorder == nil }
+        player.load = { [weak self] in await self?.loadMedia(mxcUri: $0) }
+        return player
+    }()
     /// Whether the window is too narrow to show both.
     public var isThreadCoveringRoom = false
     /// Ends the last thread that was closed; another one opens after it.
@@ -198,6 +211,8 @@ public final class AppState {
             pins = PinnedMessages()
             detailsEventId = nil
             search = nil
+            if voiceDraft != nil { cancelRecording() }
+            audioPlayer.stop()
             thread = nil
             threadDrafts = [:]
             lastThreadReceiptEventId = nil
@@ -841,7 +856,8 @@ public final class AppState {
     /// Programmatic entry point for the notification-tap handler. Switches to
     /// the given room if it exists in the current joined-rooms list.
     public func openRoom(_ roomId: String) {
-        guard rooms.contains(where: { $0.id == roomId }) else { return }
+        // Selecting the open room again would empty the composer.
+        guard rooms.contains(where: { $0.id == roomId }), selectedRoomId != roomId else { return }
         selectedRoomId = roomId
     }
 
@@ -1036,7 +1052,7 @@ public final class AppState {
         do {
             let roomId = try await client.createDm(userId: userId)
             await refreshRooms()
-            selectedRoomId = roomId
+            if selectedRoomId != roomId { selectedRoomId = roomId }
             return roomId
         } catch {
             errorMessage = error.displayMessage

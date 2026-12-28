@@ -48,7 +48,8 @@ extension MessageInfo {
 ///
 /// Error injection: set per-method error properties (e.g. `editMessageError`)
 /// for targeted failures, or set `shouldThrow` as a catch-all for any method.
-final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
+@MainActor
+final class MockMatrixClient: @preconcurrency MatrixClientProtocol {
     // MARK: - Call tracking
 
     var editMessageCalls: [(roomId: String, eventId: String, newBody: String)] = []
@@ -189,6 +190,14 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     }
 
     var sendAttachmentResult = "$attachment:example.com"
+
+    var sendVoiceMessageCalls: [(roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float])] = []
+    var sendVoiceMessageError: Error?
+    func sendVoiceMessage(roomId: String, thread: String?, inReplyTo: String?, recording: Data, durationMs: UInt64, waveform: [Float]) async throws -> String {
+        try errorFor(sendVoiceMessageError)
+        sendVoiceMessageCalls.append((roomId, thread, inReplyTo, recording, durationMs, waveform))
+        return "$voice"
+    }
 
     @discardableResult
     func sendAttachment(roomId: String, thread: String?, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String {
@@ -489,7 +498,7 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var duringStartTimelineAt: (@MainActor () -> Void)?
     func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws -> String? {
         startTimelineAtCalls.append(eventId)
-        await duringStartTimelineAt?()
+        duringStartTimelineAt?()
         try errorFor(startTimelineAtError)
         if let threadAtEvent { return threadAtEvent }
         startTimelineCount += 1
