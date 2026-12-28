@@ -42,6 +42,15 @@ pub fn all_emoji() -> Vec<EmojiEntry> {
         .collect()
 }
 
+/// A web page's own summary of itself.
+#[derive(uniffi::Record)]
+pub struct UrlPreview {
+    pub title: String,
+    pub description: Option<String>,
+    /// mxc:// URI of a picture.
+    pub image: Option<String>,
+}
+
 /// A message that matches a search.
 #[derive(uniffi::Record)]
 pub struct SearchResult {
@@ -912,6 +921,21 @@ impl ParlotteClientFFI {
 
     pub fn download_media(&self, mxc_uri: String) -> Result<Vec<u8>, ParlotteError> {
         Ok(self.inner.download_media(&mxc_uri)?)
+    }
+
+    /// Ask the homeserver about a link in a room; nil if there is nothing to
+    /// show. Refused in encrypted rooms.
+    pub fn url_preview(
+        &self,
+        room_id: String,
+        url: String,
+    ) -> Result<Option<UrlPreview>, ParlotteError> {
+        let preview = self.inner.url_preview(&room_id, &url)?;
+        Ok(preview.map(|p| UrlPreview {
+            title: p.title,
+            description: p.description,
+            image: p.image,
+        }))
     }
 
     pub fn edit_message(

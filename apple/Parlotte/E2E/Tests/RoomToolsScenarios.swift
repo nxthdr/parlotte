@@ -1,3 +1,4 @@
+import Foundation
 import ParlotteE2EKit
 import Testing
 
@@ -274,6 +275,35 @@ struct RoomToolsScenarios {
             try #require(try await bob.strings("search.results.*.body").isEmpty)
             try await bob.cmd("search", ["action": "older"], timeout: 30)
             try await bob.wait("search.results.*.body", "eq", ["the needle"])
+        }
+    }
+
+    @Test("Links show a preview once turned on, and are never sent to the server from an encrypted room")
+    func linkPreviews() async throws {
+        try await E2EWorld.run("link previews") { w in
+            let (alice, bob) = try await w.pair()
+            let secret = try await w.sharedRoom("Secret", owner: alice, member: bob)
+            let open = try await w.sharedRoom("Open", owner: alice, member: bob, isPublic: true)
+            // The homeserver's own welcome page, as the homeserver reaches it.
+            let port = URL(string: E2EWorld.homeserver)?.port ?? 8008
+            let link = "http://127.0.0.1:\(port)/_matrix/static/"
+            for room in [secret, open] {
+                try await alice.cmd("send_message", ["room": room, "body": "look at \(link)"])
+            }
+            try await bob.wait("messages.*.body", "contains", "look at \(link)")
+            try #require(try await bob.bool("linkPreviewsEnabled") == false)
+            try #require(try await bob.strings("linkPreviews.*.title").isEmpty)
+
+            try await bob.cmd("set_link_previews", ["enabled": true])
+            try await bob.wait("linkPreviews.*.title", "eq", ["Synapse is running"])
+            try #require(try await alice.strings("linkPreviews.*.title").isEmpty)
+
+            try await bob.open(secret)
+            try await bob.wait("messages.*.body", "contains", "look at \(link)")
+            try #require(try await bob.strings("linkPreviews.*.title").isEmpty)
+            try await expectFailure("asking about a link in an encrypted room") {
+                try await bob.cmd("url_preview", ["url": link])
+            }
         }
     }
 }

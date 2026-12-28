@@ -197,6 +197,13 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         return sendAttachmentResult
     }
 
+    var urlPreviewCalls: [String] = []
+    var urlPreviewResult: Result<UrlPreview?, Error> = .success(nil)
+    func urlPreview(roomId: String, url: String) async throws -> UrlPreview? {
+        urlPreviewCalls.append(url)
+        return try urlPreviewResult.get()
+    }
+
     func downloadMedia(mxcUri: String) async throws -> Data {
         try errorFor(downloadMediaError)
         downloadMediaCalls.append(mxcUri)

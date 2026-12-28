@@ -451,6 +451,16 @@ enum DebugCommands {
             return [:]
         },
 
+        "set_link_previews": Command(args: "enabled=true|false", help: "Toggle link previews in unencrypted rooms") { a, s in
+            s.linkPreviewsEnabled = a.bool("enabled", default: true)
+            return [:]
+        },
+        "url_preview": Command(args: "url [room]", help: "Ask the homeserver about a link, whatever the setting") { a, s in
+            try await selectIfGiven(a, s)
+            let page = try await s.client?.urlPreview(roomId: requireSelected(s), url: a.string("url"))
+            return ["title": page?.title as Any? ?? NSNull()]
+        },
+
         // Recovery
         "refresh_recovery": Command(args: "", help: "Re-read the key backup / recovery state") { _, s in
             await s.refreshRecoveryState()

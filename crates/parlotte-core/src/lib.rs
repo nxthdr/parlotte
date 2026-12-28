@@ -14,6 +14,7 @@ pub mod session;
 mod stack;
 pub mod sync;
 pub mod timeline;
+mod url_preview;
 pub mod verification;
 
 pub use client::ParlotteClient;
@@ -31,6 +32,7 @@ pub use search::{SearchCoverage, SearchResult};
 pub use session::{SessionChangeEvent, SessionChangeListener};
 pub use sync::SyncListener;
 pub use timeline::TimelineListener;
+pub use url_preview::UrlPreview;
 pub use verification::{
     EmojiInfo, VerificationListener, VerificationRequestInfo, VerificationState,
 };

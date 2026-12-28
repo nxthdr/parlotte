@@ -87,7 +87,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.SYNAPSE_DIR }}/venv
-          key: synapse-venv-${{ runner.os }}-py3.12-${{ hashFiles('tests/integration/docker-compose.yml') }}
+          key: synapse-venv-${{ runner.os }}-py3.12-${{ hashFiles('tests/integration/docker-compose.yml', 'scripts/synapse-native.sh') }}
 
       - name: Start Synapse
         run: ./scripts/synapse-native.sh start

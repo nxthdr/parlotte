@@ -41,6 +41,9 @@ public protocol MatrixClientProtocol: Sendable {
     @discardableResult
     func sendAttachment(roomId: String, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String
     func downloadMedia(mxcUri: String) async throws -> Data
+    /// Ask the homeserver about a link in a room; nil if there is nothing to
+    /// show. Refused in encrypted rooms.
+    func urlPreview(roomId: String, url: String) async throws -> UrlPreview?
     func messages(roomId: String, limit: UInt64, from: String?) async throws -> MessageBatch
     func loginMethods() async throws -> LoginMethods
     func ssoLoginUrl(redirectUrl: String, idpId: String?) async throws -> String

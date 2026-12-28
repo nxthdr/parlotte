@@ -240,6 +240,13 @@ public actor MatrixClient {
         }.value
     }
 
+    public func urlPreview(roomId: String, url: String) async throws -> UrlPreview? {
+        let ffi = self.ffi
+        return try await runBlocking {
+            try ffi.urlPreview(roomId: roomId, url: url)
+        }.value
+    }
+
     public func downloadMedia(mxcUri: String) async throws -> Data {
         let ffi = self.ffi
         return try await runBlocking {

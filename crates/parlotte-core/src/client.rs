@@ -2070,6 +2070,18 @@ impl ParlotteClient {
         })
     }
 
+    /// Ask the homeserver about a link in a room; `None` if there is nothing
+    /// to show. Refused in encrypted rooms, whose links stay private.
+    pub fn url_preview(
+        &self,
+        room_id: &str,
+        url: &str,
+    ) -> Result<Option<crate::url_preview::UrlPreview>> {
+        let room = self.room(room_id)?;
+        self.runtime
+            .block_on_large_stack(crate::url_preview::fetch(self.client(), &room, url))
+    }
+
     /// Get the list of members in a room.
     pub fn room_members(&self, room_id: &str) -> Result<Vec<RoomMemberInfo>> {
         use matrix_sdk::RoomMemberships;
@@ -3077,6 +3089,7 @@ mod tests {
                 op(|c, r| c.set_room_notification_mode(r, RoomNotificationMode::Muted)),
             ),
             ("room_members", op(|c, r| c.room_members(r))),
+            ("url_preview", op(|c, r| c.url_preview(r, "https://x.com"))),
             ("event_at_time", op(|c, r| c.event_at_time(r, 0))),
             (
                 "start_pinned_timeline",

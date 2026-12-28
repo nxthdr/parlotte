@@ -33,3 +33,30 @@ rc_login:
   failed_attempts:
     per_second: 1000
     burst_count: 1000
+
+# Link previews. The scenario previews a page of the server itself, so that no
+# other web server is needed; the other local addresses are refused, as in
+# Synapse's own list.
+url_preview_enabled: true
+url_preview_ip_range_blacklist:
+  - "127.0.0.0/8"
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+  - "100.64.0.0/10"
+  - "192.0.0.0/24"
+  - "169.254.0.0/16"
+  - "192.88.99.0/24"
+  - "198.18.0.0/15"
+  - "192.0.2.0/24"
+  - "198.51.100.0/24"
+  - "203.0.113.0/24"
+  - "224.0.0.0/4"
+  - "::1/128"
+  - "fe80::/10"
+  - "fc00::/7"
+  - "2001:db8::/32"
+  - "ff00::/8"
+  - "fec0::/10"
+url_preview_ip_range_whitelist:
+  - "127.0.0.1/32"

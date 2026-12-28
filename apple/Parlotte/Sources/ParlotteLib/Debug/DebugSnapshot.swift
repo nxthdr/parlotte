@@ -48,6 +48,11 @@ enum DebugJSON {
             "highlightedEventId": opt(s.highlightedEventId),
             "details": details(s.messageDetails),
             "search": search(s.search),
+            "linkPreviewsEnabled": s.linkPreviewsEnabled,
+            "linkPreviews": s.visibleMessages.compactMap { message -> [String: Any]? in
+                guard let url = s.linkToPreview(in: message), let page = s.linkPreview(for: url).page else { return nil }
+                return ["eventId": message.eventId, "url": url.absoluteString, "title": page.title, "image": opt(page.image)]
+            },
             "pins": [
                 "messages": s.pinnedMessages.map { message($0) },
                 "shown": opt(s.shownPin?.eventId),

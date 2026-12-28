@@ -124,6 +124,18 @@ public final class AppState {
         }
     }
 
+    /// Whether links in unencrypted rooms show a preview of the page. Off
+    /// unless asked for, and again after a logout: the homeserver has to be
+    /// told about each link.
+    public var linkPreviewsEnabled: Bool = false {
+        didSet {
+            guard linkPreviewsEnabled != oldValue else { return }
+            Self.defaults.set(linkPreviewsEnabled, forKey: key("linkPreviewsEnabled"))
+        }
+    }
+
+    @ObservationIgnored let linkPreviewStore = LinkPreviewStore()
+
     /// Dispatcher for OS notifications. Injected by the app at launch; tests
     /// use a mock to observe which notifications would fire. Nil means no-op.
     public var notificationDispatcher: NotificationDispatcher?
@@ -334,6 +346,7 @@ public final class AppState {
         if let enabled = Self.defaults.object(forKey: "parlotte.\(profile).notificationsEnabled") as? Bool {
             self.notificationsEnabled = enabled
         }
+        self.linkPreviewsEnabled = Self.defaults.bool(forKey: "parlotte.\(profile).linkPreviewsEnabled")
         self.recoveryNudgeDismissedBy = Set(
             Self.defaults.stringArray(forKey: "parlotte.\(profile).recoveryNudgeDismissedBy") ?? []
         )
@@ -630,7 +643,8 @@ public final class AppState {
     /// messages, selected room, profiles, or crypto/verification state visible
     /// — which on a shared machine would leak one account's data into the next
     /// login. Bumps `sessionEpoch` so in-flight refreshes discard their
-    /// results. Does not touch persisted storage or call the network.
+    /// results. Does not touch persisted storage (except to turn link previews
+    /// off) or call the network.
     private func resetInMemorySessionState() {
         sessionEpoch &+= 1
         client?.stopTimeline()
@@ -662,6 +676,9 @@ public final class AppState {
         verificationErrorMessage = nil
         isProcessingVerification = false
         mediaCache.removeAllObjects()
+        linkPreviewStore.removeAll()
+        // The next account hasn't agreed to it.
+        linkPreviewsEnabled = false
         previousUnreadCounts = [:]
         previousNotificationModes = [:]
         pendingNotificationModes = [:]

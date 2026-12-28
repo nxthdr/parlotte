@@ -59,9 +59,10 @@ start() {
     # Reinstall when the pinned version moved (Renovate bump, stale CI cache).
     # Not synapse.__version__: that appends the git commit of the current directory.
     installed="$("$VENV/bin/python" -c 'from importlib.metadata import version; print(version("matrix-synapse"))' 2>/dev/null || true)"
-    if [[ "$installed" != "$VERSION" ]]; then
+    # bs4: for the link previews.
+    if [[ "$installed" != "$VERSION" ]] || ! "$VENV/bin/python" -c 'import bs4' 2>/dev/null; then
         log "installing matrix-synapse==$VERSION (had: ${installed:-none})..."
-        "$VENV/bin/pip" install --quiet "matrix-synapse==$VERSION"
+        "$VENV/bin/pip" install --quiet "matrix-synapse[url-preview]==$VERSION"
     fi
 
     if [[ ! -f "$CONFIG" ]]; then

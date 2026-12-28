@@ -746,6 +746,9 @@ struct MessageBubble: View {
                     messageContent
                         .font(.messageBody)
                         .textSelection(.enabled)
+                    if let link = appState.linkToPreview(in: message), let roomId = appState.selectedRoomId {
+                        LinkPreviewView(url: link, roomId: roomId)
+                    }
                 }
 
                 if !message.reactions.isEmpty {
