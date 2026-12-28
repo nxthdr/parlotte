@@ -2830,6 +2830,7 @@ dependencies = [
 name = "parlotte-core"
 version = "0.1.0"
 dependencies = [
+ "emojis",
  "futures-util",
  "matrix-sdk",
  "matrix-sdk-base",

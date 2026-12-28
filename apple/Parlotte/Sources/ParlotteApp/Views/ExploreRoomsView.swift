@@ -139,7 +139,7 @@ struct ExploreRoomsView: View {
                 Button("Join") {
                     Task {
                         appState.errorMessage = nil
-                        await appState.joinRoom(roomId: room.id)
+                        await appState.joinRoom(room.id)
                         if appState.errorMessage == nil { joinedRoomIds.insert(room.id) }
                     }
                 }

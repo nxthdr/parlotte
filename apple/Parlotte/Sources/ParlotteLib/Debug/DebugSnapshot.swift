@@ -145,8 +145,10 @@ enum DebugJSON {
     static func composer(_ s: AppState) -> [String: Any] {
         [
             "text": s.composer.text,
-            "suggestions": s.mentionSuggestions.map(\.userId),
-            "highlighted": opt(s.highlightedMention?.userId),
+            "suggestions": s.composerSuggestions.map(\.id),
+            "highlighted": opt(s.highlightedSuggestion?.id),
+            "problem": opt(s.composer.problem ?? s.problem),
+            "isConfirmingLeave": s.isConfirmingLeave,
         ]
     }
 

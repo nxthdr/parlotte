@@ -64,13 +64,13 @@ extension AppState {
         let timelineId = self.timelineId
         do {
             guard let found = try await client.eventAtTime(roomId: roomId, timestampMs: start) else {
-                errorMessage = "There are no messages around that date."
+                showProblem("There are no messages around that date.")
                 return false
             }
             guard roomId == selectedRoomId, timelineId == self.timelineId else { return false }
             return await openTimeline(at: found.eventId, place: .time(found.timestampMs))
         } catch {
-            if roomId == selectedRoomId { errorMessage = error.displayMessage }
+            if roomId == selectedRoomId { showProblem(error.displayMessage) }
             return false
         }
     }
@@ -109,7 +109,7 @@ extension AppState {
             // Otherwise the user has gone elsewhere since.
             if pendingTimeline?.id == handler.timelineId {
                 pendingTimeline = nil
-                errorMessage = "Couldn't load that part of the conversation."
+                showProblem("Couldn't load that part of the conversation.")
             }
             return false
         }

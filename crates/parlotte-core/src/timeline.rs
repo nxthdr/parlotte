@@ -250,12 +250,14 @@ impl TimelineManager {
         runtime: &tokio::runtime::Runtime,
         room_id: &str,
         body: &str,
+        is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id)?;
-        let content = RoomMessageEventContent::text_plain(body).add_mentions(mentions);
+        let content =
+            RoomMessageEventContent::from(message_content(body, is_emote)).add_mentions(mentions);
         let content = AnyMessageLikeEventContent::RoomMessage(content);
         runtime.block_on_large_stack(async {
             timeline
@@ -275,14 +277,14 @@ impl TimelineManager {
         room_id: &str,
         in_reply_to: &str,
         body: &str,
+        is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let event_id = parse_event_id(in_reply_to)?;
         let mentions = parse_mentions(mentions)?;
         let timeline = self.require_timeline(&room_id)?;
-        let content =
-            RoomMessageEventContentWithoutRelation::text_plain(body).add_mentions(mentions);
+        let content = message_content(body, is_emote).add_mentions(mentions);
         runtime.block_on_large_stack(async {
             timeline
                 .send_reply(content, event_id)
@@ -432,6 +434,15 @@ async fn subscribe(
         timeline,
         stop_flag,
         join,
+    }
+}
+
+/// `is_emote`: what the sender does, as in "/me waves".
+fn message_content(body: &str, is_emote: bool) -> RoomMessageEventContentWithoutRelation {
+    if is_emote {
+        RoomMessageEventContentWithoutRelation::emote_plain(body)
+    } else {
+        RoomMessageEventContentWithoutRelation::text_plain(body)
     }
 }
 

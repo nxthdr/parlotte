@@ -104,10 +104,10 @@ public actor MatrixClient {
         }.value
     }
 
-    public func joinRoom(roomId: String) async throws {
+    public func joinRoom(room: String) async throws -> String {
         let ffi = self.ffi
-        try await runBlocking {
-            try ffi.joinRoom(roomId: roomId)
+        return try await runBlocking {
+            try ffi.joinRoom(room: room)
         }.value
     }
 
@@ -457,17 +457,17 @@ public actor MatrixClient {
         }.value
     }
 
-    public func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
+    public func timelineSendMessage(roomId: String, body: String, isEmote: Bool, mentions: [String]) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.timelineSendMessage(roomId: roomId, body: body, mentions: mentions)
+            try ffi.timelineSendMessage(roomId: roomId, body: body, isEmote: isEmote, mentions: mentions)
         }.value
     }
 
-    public func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws {
+    public func timelineSendReply(roomId: String, inReplyTo: String, body: String, isEmote: Bool, mentions: [String]) async throws {
         let ffi = self.ffi
         try await runBlocking {
-            try ffi.timelineSendReply(roomId: roomId, inReplyTo: inReplyTo, body: body, mentions: mentions)
+            try ffi.timelineSendReply(roomId: roomId, inReplyTo: inReplyTo, body: body, isEmote: isEmote, mentions: mentions)
         }.value
     }
 

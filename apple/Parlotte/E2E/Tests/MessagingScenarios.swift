@@ -281,7 +281,14 @@ struct MessagingScenarios {
             try await staysOnScreen(wifi, in: bob)
 
             try await alice.cmd("jump_to", ["event": wifi])
-            try await alice.cmd("pin", ["event": wifi, "pinned": false])
+            // Two changes at once: neither undoes the other.
+            let last = try #require(try await alice.string("messages.-1.eventId"))
+            async let pinning = alice.cmd("pin", ["event": last])
+            async let unpinning = alice.cmd("pin", ["event": wifi, "pinned": false])
+            _ = try await (pinning, unpinning)
+            try await bob.wait("pins.messages.*.eventId", "not_contains", wifi)
+            try await bob.wait("pins.messages.*.eventId", "contains", last)
+            try await alice.cmd("pin", ["event": last, "pinned": false])
             try await bob.wait("pins.messages.*.body", "eq", ["lunch at 1"])
             try await alice.cmd("delete", ["match": "lunch"])
             try await bob.wait("pins.messages.#", "eq", 0)

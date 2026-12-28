@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 
 struct RoomDetailView: View {
     @Environment(AppState.self) private var appState
-    @State private var showLeaveConfirm = false
     @State private var showMembers = false
     @State private var showSettings = false
     @State private var replyingTo: MessageInfo?
@@ -68,7 +67,7 @@ struct RoomDetailView: View {
                             Label("Room Settings", systemImage: "gearshape")
                         }
                         Divider()
-                        Button(role: .destructive) { showLeaveConfirm = true } label: {
+                        Button(role: .destructive) { appState.isConfirmingLeave = true } label: {
                             Label("Leave Room", systemImage: "arrow.right.square")
                         }
                     } label: {
@@ -100,7 +99,7 @@ struct RoomDetailView: View {
                 Text(room.displayName)
                     .font(.system(size: 20, weight: .semibold))
                 Button("Accept Invite") {
-                    Task { await appState.joinRoom(roomId: room.id) }
+                    Task { await appState.joinRoom(room.id) }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -136,7 +135,7 @@ struct RoomDetailView: View {
                     if appState.isJumping { JumpingIndicator() }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    MentionSuggestions()
+                    ComposerSuggestions()
                         .padding(.horizontal, Spacing.md)
                 }
                 // Over the typing indicator, next to the composer.
@@ -191,6 +190,15 @@ struct RoomDetailView: View {
                     .padding(.vertical, Spacing.sm)
                 }
 
+                if let problem = appState.composer.problem ?? appState.problem {
+                    Label(problem, systemImage: "exclamationmark.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Spacing.lg)
+                        .padding(.top, Spacing.xs)
+                }
+
                 HStack(alignment: .bottom, spacing: Spacing.sm) {
                     Button { attachFile() } label: {
                         Image(systemName: "paperclip")
@@ -216,20 +224,19 @@ struct RoomDetailView: View {
                             appState.wantsComposerFocus = false
                         }
                         .onSubmit {
-                            if let member = appState.highlightedMention {
-                                appState.pickMention(member)
+                            if appState.completeSuggestion() {
                                 isComposerFocused = true
                             } else {
                                 send()
                             }
                         }
                         .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
-                            guard let member = appState.highlightedMention else { return .ignored }
+                            guard let suggestion = appState.highlightedSuggestion else { return .ignored }
                             switch press.key {
-                            case .upArrow: appState.moveMentionHighlight(by: -1)
-                            case .downArrow: appState.moveMentionHighlight(by: 1)
-                            case .tab: appState.pickMention(member)
-                            default: appState.dismissMentionSuggestions()
+                            case .upArrow: appState.moveSuggestionHighlight(by: -1)
+                            case .downArrow: appState.moveSuggestionHighlight(by: 1)
+                            case .tab: appState.pickSuggestion(suggestion)
+                            default: appState.dismissSuggestions()
                             }
                             return .handled
                         }
@@ -237,6 +244,7 @@ struct RoomDetailView: View {
                             if appState.isTypingMention { await appState.loadMentionCandidates() }
                         }
                         .onChange(of: appState.composer.text) { oldValue, newValue in
+                            appState.finishShortcode()
                             let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             if wasEmpty && !isEmpty {
@@ -300,7 +308,7 @@ struct RoomDetailView: View {
             PinnedMessagesView()
                 .environment(appState)
         }
-        .alert("Leave Room", isPresented: $showLeaveConfirm) {
+        .alert("Leave Room", isPresented: Bindable(appState).isConfirmingLeave) {
             Button("Leave", role: .destructive) {
                 if let roomId = appState.selectedRoomId {
                     Task { await appState.leaveRoom(roomId: roomId) }
@@ -450,9 +458,15 @@ struct RoomDetailView: View {
     }
 
     private func send() {
-        let reply = replyingTo
-        replyingTo = nil
-        appState.sendComposer(replyingTo: reply?.eventId)
+        if appState.sendComposer(replyingTo: replyingTo?.eventId) != nil {
+            replyingTo = nil
+        } else {
+            // Return selected the whole text, which the next key would erase.
+            Task {
+                let window = NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first
+                (window?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+            }
+        }
     }
 
     private var composerText: Binding<String> {
@@ -470,19 +484,20 @@ struct RoomDetailView: View {
     }
 }
 
-/// The people the "@name" being typed could mean.
-private struct MentionSuggestions: View {
+/// What the "@name", ":emoji" or "/command" being typed could be.
+private struct ComposerSuggestions: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
-        let suggestions = appState.mentionSuggestions
-        let highlightedId = appState.composer.highlightedId(in: suggestions)
+        let suggestions = appState.composerSuggestions
+        let highlightedId = appState.composer.highlighted(in: suggestions)?.id
         if !suggestions.isEmpty {
             VStack(spacing: Spacing.xxs) {
-                ForEach(suggestions, id: \.userId) { member in
-                    Button { pick(member) } label: { row(member, isHighlighted: member.userId == highlightedId) }
+                ForEach(suggestions) { suggestion in
+                    let isHighlighted = suggestion.id == highlightedId
+                    Button { pick(suggestion) } label: { row(suggestion, isHighlighted: isHighlighted) }
                         .buttonStyle(.plain)
-                        .accessibilityAddTraits(member.userId == highlightedId ? .isSelected : [])
+                        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
                 }
             }
             .padding(Spacing.xs)
@@ -493,23 +508,25 @@ private struct MentionSuggestions: View {
         }
     }
 
-    private func pick(_ member: RoomMemberInfo) {
-        appState.pickMention(member)
+    private func pick(_ suggestion: Composer.Suggestion) {
+        appState.pickSuggestion(suggestion)
         appState.wantsComposerFocus = true
     }
 
-    private func row(_ member: RoomMemberInfo, isHighlighted: Bool) -> some View {
+    private func row(_ suggestion: Composer.Suggestion, isHighlighted: Bool) -> some View {
         HStack(spacing: Spacing.sm) {
-            MemberAvatar(userId: member.userId, size: 22)
-            Text(member.shownName)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(AppColor.textPrimary)
-                .lineLimit(1)
-            Text(member.userId)
-                .font(.system(size: 11))
-                .foregroundStyle(AppColor.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            switch suggestion {
+            case .member(let member):
+                MemberAvatar(userId: member.userId, size: 22)
+                text(member.shownName, detail: member.userId)
+            case .emoji(let emoji, let shortcode):
+                Text(emoji)
+                    .font(.system(size: 17))
+                    .frame(width: 22)
+                text(":\(shortcode):")
+            case .command(let command):
+                text(command.usage, detail: command.summary)
+            }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Spacing.sm)
@@ -519,6 +536,21 @@ private struct MentionSuggestions: View {
             in: RoundedRectangle(cornerRadius: Radius.sm)
         )
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func text(_ title: String, detail: String? = nil) -> some View {
+        Text(title)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(AppColor.textPrimary)
+            .lineLimit(1)
+        if let detail {
+            Text(detail)
+                .font(.system(size: 11))
+                .foregroundStyle(AppColor.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 }
 
@@ -721,7 +753,8 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottomTrailing) {
-            if !message.readBy.isEmpty {
+            // In an older part of the room, they've all read further than this.
+            if !message.readBy.isEmpty, !appState.isShowingHistory {
                 ReadReceiptsView(readBy: message.readBy) { appState.detailsEventId = message.eventId }
             }
         }

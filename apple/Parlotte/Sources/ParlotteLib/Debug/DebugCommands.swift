@@ -91,7 +91,7 @@ enum DebugCommands {
         "join_room": Command(args: "room", help: "Join a room (accept an invite or a public room) and wait for it") { a, s in
             let ref = try a.string("room")
             let id = (try? roomId(ref, in: s)) ?? ref
-            await s.joinRoom(roomId: id)
+            await s.joinRoom(id)
             if s.errorMessage == nil {
                 try await waitUntil(timeout: a.timeout, "\(id) to be joined") {
                     s.rooms.contains { $0.id == id && !$0.isInvited }
@@ -159,7 +159,7 @@ enum DebugCommands {
         },
 
         // Messages
-        "composer": Command(args: "[text] [action=up|down|pick|dismiss|send] [room]", help: "Drive the composer: type (replacing the text), then act on the @ suggestions or send") { a, s in
+        "composer": Command(args: "[text] [action=up|down|pick|dismiss|focus|submit|send] [room]", help: "Drive the composer: type (replacing the text), then act on the suggestions, submit (what Return does) or send") { a, s in
             try await selectIfGiven(a, s)
             if let text = a.optString("text") {
                 s.composer.text = text
@@ -167,14 +167,16 @@ enum DebugCommands {
             }
             switch a.optString("action") {
             case nil: break
-            case "up": s.moveMentionHighlight(by: -1)
-            case "down": s.moveMentionHighlight(by: 1)
+            case "up": s.moveSuggestionHighlight(by: -1)
+            case "down": s.moveSuggestionHighlight(by: 1)
             case "pick":
-                guard let member = s.highlightedMention else { throw DebugError.badRequest("no suggestions") }
-                s.pickMention(member)
-            case "dismiss": s.dismissMentionSuggestions()
+                guard let suggestion = s.highlightedSuggestion else { throw DebugError.badRequest("no suggestions") }
+                s.pickSuggestion(suggestion)
+            case "focus": s.wantsComposerFocus = true
+            case "dismiss": s.dismissSuggestions()
+            case "submit": if !s.completeSuggestion() { await s.sendComposer()?.value }
             case "send": await s.sendComposer()?.value
-            default: throw DebugError.badRequest("action must be up, down, pick, dismiss or send")
+            default: throw DebugError.badRequest("action must be up, down, pick, dismiss, focus, submit or send")
             }
             return ["composer": DebugJSON.composer(s)]
         },

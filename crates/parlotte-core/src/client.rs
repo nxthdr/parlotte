@@ -13,9 +13,10 @@ use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, RoomOrAliasId, UInt};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::{Client, Room, SessionMeta, SessionTokens};
@@ -68,6 +69,8 @@ pub struct ParlotteClient {
     /// callback (which can only be installed once, before the listener exists).
     session_change_listener: SharedSessionListener,
     notification_modes: NotificationModes,
+    /// Held while the pinned messages of a room are being changed.
+    changing_pins: tokio::sync::Mutex<()>,
 }
 
 type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
@@ -172,6 +175,7 @@ impl ParlotteClient {
             session_change_task: std::sync::Mutex::new(None),
             session_change_listener,
             notification_modes: NotificationModes::default(),
+            changing_pins: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -996,7 +1000,10 @@ impl ParlotteClient {
     /// Edit an existing message. Only the sender can edit their own messages.
     pub fn edit_message(&self, room_id: &str, event_id: &str, new_body: &str) -> Result<()> {
         use matrix_sdk::room::edit::EditedContent;
-        use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+        use matrix_sdk::ruma::events::room::message::{
+            MessageType, RoomMessageEventContentWithoutRelation,
+        };
+        use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent};
         use matrix_sdk::ruma::EventId;
 
         let client = self.client();
@@ -1015,7 +1022,19 @@ impl ParlotteClient {
                 message: format!("invalid event ID: {e}"),
             })?;
 
-            let new_content = RoomMessageEventContentWithoutRelation::text_plain(new_body);
+            // What "/me" sent stays that way.
+            let original = room.load_or_fetch_event(event_id, None).await.ok();
+            let is_emote = matches!(
+                original.and_then(|event| event.raw().deserialize().ok()),
+                Some(AnySyncTimelineEvent::MessageLike(
+                    AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(e)),
+                )) if matches!(e.content.msgtype, MessageType::Emote(_))
+            );
+            let new_content = if is_emote {
+                RoomMessageEventContentWithoutRelation::emote_plain(new_body)
+            } else {
+                RoomMessageEventContentWithoutRelation::text_plain(new_body)
+            };
             let edit_content = room
                 .make_edit_event(event_id, EditedContent::RoomMessage(new_content))
                 .await
@@ -1367,14 +1386,26 @@ impl ParlotteClient {
             message: format!("invalid event ID: {e}"),
         })?;
         self.runtime.block_on_large_stack(async {
-            let result = if pinned {
-                room.pin_event(&event_id).await
-            } else {
-                room.unpin_event(&event_id).await
-            };
-            result.map_err(|e| ParlotteError::Room {
+            // The event holds the whole list. So change it one message at a
+            // time, and start from what the server has: the synced list may be
+            // out of date, and sending that would undo the last change.
+            let _changing = self.changing_pins.lock().await;
+            let failed = |e: matrix_sdk::Error| ParlotteError::Room {
                 message: format!("failed to change the pinned messages: {e}"),
-            })?;
+            };
+            let current = room.load_pinned_events().await.map_err(failed)?;
+            let mut pins = current.unwrap_or_default();
+            if pins.contains(&event_id) == pinned {
+                return Ok(());
+            }
+            if pinned {
+                pins.push(event_id);
+            } else {
+                pins.retain(|pin| *pin != event_id);
+            }
+            room.send_state_event(RoomPinnedEventsEventContent::new(pins))
+                .await
+                .map_err(failed)?;
             Ok(())
         })
     }
@@ -1437,10 +1468,11 @@ impl ParlotteClient {
         &self,
         room_id: &str,
         body: &str,
+        is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
         self.timeline_manager
-            .send_message(&self.runtime, room_id, body, mentions)
+            .send_message(&self.runtime, room_id, body, is_emote, mentions)
     }
 
     /// Send a reply to `in_reply_to` in the active room (local echo). Notifies
@@ -1450,10 +1482,17 @@ impl ParlotteClient {
         room_id: &str,
         in_reply_to: &str,
         body: &str,
+        is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
-        self.timeline_manager
-            .send_reply(&self.runtime, room_id, in_reply_to, body, mentions)
+        self.timeline_manager.send_reply(
+            &self.runtime,
+            room_id,
+            in_reply_to,
+            body,
+            is_emote,
+            mentions,
+        )
     }
 
     /// Toggle a reaction on a message in the active room (local echo).
@@ -1649,23 +1688,20 @@ impl ParlotteClient {
         drop(self);
     }
 
-    /// Join a room by its ID.
-    pub fn join_room(&self, room_id: &str) -> Result<()> {
-        let client = self.client();
+    /// Join a room by its ID or alias. Returns its ID.
+    pub fn join_room(&self, room: &str) -> Result<String> {
+        let room = RoomOrAliasId::parse(room).map_err(|e| ParlotteError::Room {
+            message: format!("invalid room ID: {e}"),
+        })?;
         self.runtime.block_on_large_stack(async {
-            let room_id =
-                OwnedRoomId::try_from(room_id.to_owned()).map_err(|e| ParlotteError::Room {
-                    message: format!("invalid room ID: {e}"),
-                })?;
-
-            client
-                .join_room_by_id(&room_id)
+            let joined = self
+                .client()
+                .join_room_by_id_or_alias(&room, &[])
                 .await
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to join room: {e}"),
                 })?;
-
-            Ok(())
+            Ok(joined.room_id().to_string())
         })
     }
 
@@ -3074,11 +3110,11 @@ mod tests {
             ("create_dm", op(|c, u| c.create_dm(u))),
             (
                 "timeline_send_message",
-                op(|c, u| c.timeline_send_message(ROOM, "hi", &[u.into()])),
+                op(|c, u| c.timeline_send_message(ROOM, "hi", false, &[u.into()])),
             ),
             (
                 "timeline_send_reply",
-                op(|c, u| c.timeline_send_reply(ROOM, "$e:example.com", "hi", &[u.into()])),
+                op(|c, u| c.timeline_send_reply(ROOM, "$e:example.com", "hi", false, &[u.into()])),
             ),
         ];
         check_all(room_scoped, "not-a-user", is_room, "invalid user ID");

@@ -169,6 +169,8 @@ public final class AppState {
             jumpDate = nil
             pins = PinnedMessages()
             detailsEventId = nil
+            problem = nil
+            isConfirmingLeave = false
             composer = Composer()
             lastReceiptEventId = nil
             // A freshly-opened room may have older history to page in; the
@@ -239,6 +241,20 @@ public final class AppState {
     /// timeline snapshots doesn't fire a receipt on every redraw.
     private var lastReceiptEventId: String?
     private var lastTimelineId = 0
+
+    /// Why something just done in the open room failed, for a few seconds.
+    public var problem: String?
+
+    func showProblem(_ message: String) {
+        problem = message
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            if problem == message { problem = nil }
+        }
+    }
+
+    /// Whether we're asking to confirm leaving the open room.
+    public var isConfirmingLeave = false
 
     /// The message whose details are open: who reacted and who read it.
     public var detailsEventId: String?
@@ -833,6 +849,8 @@ public final class AppState {
             hasMoreMessages = true
         }
         messages = newMessages
+        // Its message is gone; don't open again by itself if it comes back.
+        if detailsEventId != nil, messageDetails == nil { detailsEventId = nil }
         acknowledgeLatestMessage()
     }
 
@@ -935,7 +953,7 @@ public final class AppState {
         return "application/octet-stream"
     }
 
-    public func sendMessage(body: String, mentions: [String] = []) async {
+    public func sendMessage(body: String, isEmote: Bool = false, mentions: [String] = []) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -944,7 +962,7 @@ public final class AppState {
         // The timeline produces a local echo immediately and a fresh snapshot
         // follows, so we don't manage an optimistic placeholder ourselves.
         do {
-            try await client.timelineSendMessage(roomId: roomId, body: trimmed, mentions: mentions)
+            try await client.timelineSendMessage(roomId: roomId, body: trimmed, isEmote: isEmote, mentions: mentions)
         } catch {
             errorMessage = error.displayMessage
         }
@@ -989,12 +1007,15 @@ public final class AppState {
         return (try? await client.searchUsers(term: trimmed, limit: limit)) ?? []
     }
 
-    public func joinRoom(roomId: String) async {
-        guard let client else { return }
+    /// Join a room by its ID or alias. Returns its ID, or nil on failure.
+    @discardableResult
+    public func joinRoom(_ room: String) async -> String? {
+        guard let client else { return nil }
         do {
-            try await client.joinRoom(roomId: roomId)
+            return try await client.joinRoom(room: room)
         } catch {
             errorMessage = error.displayMessage
+            return nil
         }
     }
 
@@ -1020,14 +1041,14 @@ public final class AppState {
         }
     }
 
-    public func sendReply(eventId: String, body: String, mentions: [String] = []) async {
+    public func sendReply(eventId: String, body: String, isEmote: Bool = false, mentions: [String] = []) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         returnToLatest()
 
         do {
-            try await client.timelineSendReply(roomId: roomId, inReplyTo: eventId, body: trimmed, mentions: mentions)
+            try await client.timelineSendReply(roomId: roomId, inReplyTo: eventId, body: trimmed, isEmote: isEmote, mentions: mentions)
         } catch {
             errorMessage = error.displayMessage
         }

@@ -18,8 +18,9 @@ public struct MessageDetails {
 
     public let message: MessageInfo
     public let reactions: [Reaction]
-    /// Nil when the messages after it aren't all loaded: receipts say up to
-    /// where someone has read, so theirs may be on one of those.
+    /// Nil in an older part of the room, which doesn't follow new messages:
+    /// receipts say up to where someone has read, so theirs may be on one of
+    /// those.
     public let readers: [Reader]?
 
     /// `messages` is the timeline from the message on.
@@ -57,7 +58,7 @@ extension AppState {
     public var messageDetails: MessageDetails? {
         guard let detailsEventId, let index = messages.firstIndex(where: { $0.eventId == detailsEventId }) else { return nil }
         return MessageDetails(
-            messages[index...], isComplete: !hasNewerMessages, ownUserId: loggedInUserId, hidden: ignoredUsers
+            messages[index...], isComplete: !isShowingHistory, ownUserId: loggedInUserId, hidden: ignoredUsers
         )
     }
 }

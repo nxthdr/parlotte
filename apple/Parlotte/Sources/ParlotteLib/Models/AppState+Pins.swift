@@ -44,7 +44,7 @@ extension AppState {
         do {
             try await client.setMessagePinned(roomId: roomId, eventId: eventId, pinned: pinned)
         } catch {
-            errorMessage = error.displayMessage
+            if selectedRoomId == roomId { showProblem(error.displayMessage) }
         }
     }
 

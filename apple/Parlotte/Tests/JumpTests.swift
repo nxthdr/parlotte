@@ -68,7 +68,7 @@ struct JumpTests {
         mock.startTimelineAtError = ParlotteError.Room(message: "nope")
         #expect(await !appState.jumpToMessage(eventId: "$gone"))
         #expect(appState.messages.count == 2 && !appState.isShowingHistory && !appState.isJumping)
-        #expect(appState.errorMessage != nil)
+        #expect(appState.problem != nil)
     }
 
     @Test("A second jump replaces one that is still loading, even to a loaded message")
@@ -101,7 +101,7 @@ struct JumpTests {
         mock.startTimelineAtError = ParlotteError.Room(message: "another timeline was opened")
         await appState.jumpToMessage(eventId: "$old")
         await settle()
-        #expect(appState.errorMessage == nil && !appState.isShowingHistory && appState.scrollTarget == nil)
+        #expect(appState.problem == nil && !appState.isShowingHistory && appState.scrollTarget == nil)
     }
 
     @Test("Snapshots of a replaced timeline are dropped")

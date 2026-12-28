@@ -38,7 +38,7 @@ in the code, CLAUDE.md and git history.
 - [x] Reaction and read-receipt viewers
 - [ ] Custom emoji and stickers
 - [x] Mention people with @ suggestions
-- [ ] Emoji autocomplete and slash commands
+- [x] Emoji autocomplete and slash commands
 - [x] Jump to date / message
 
 ## Calls

@@ -160,4 +160,67 @@ struct RoomToolsScenarios {
             try #require(try await carol.int("rooms.0.unreadCount") == 0)
         }
     }
+
+    @Test("Emoji names and slash commands typed in the composer reach the others")
+    func emojiAndCommands() async throws {
+        try await E2EWorld.run("emoji and commands") { w in
+            async let carolApp = w.app(for: w.user("carol"))
+            let (alice, bob) = try await w.pair()
+            let carol = try await carolApp
+            let room = try await w.sharedRoom("Commands", owner: alice, member: bob)
+            func submit(_ text: String) async throws {
+                try await alice.cmd("composer", ["room": room, "text": text, "action": "submit"])
+            }
+
+            // The first Return completes, the second sends.
+            try await submit("done :tada")
+            try await alice.cmd("composer", ["action": "submit"])
+            try await bob.wait("messages.-1.body", "eq", "done 🎉")
+            // Really typed: the text field must take the emoji over too.
+            try await alice.cmd("composer", ["text": "", "action": "focus"])
+            try await Task.sleep(for: .milliseconds(300))
+            for keys in ["a :rocket:", " b"] { try await alice.cmd("key", ["key": keys]) }
+            try await alice.wait("composer.text", "eq", "a 🚀 b")
+            // Refused, and still there with the caret at the end.
+            try await alice.cmd("composer", ["text": "/tpic", "action": "focus"])
+            for keys in ["return", "!"] {
+                try await Task.sleep(for: .milliseconds(300))
+                try await alice.cmd("key", ["key": keys])
+            }
+            try await alice.wait("composer.text", "eq", "/tpic!")
+
+            try await submit("/me waves")
+            try await bob.wait("messages.-1.messageType", "eq", "emote")
+            try await alice.cmd("edit", ["match": "waves", "body": "nods"])
+            try await bob.wait("messages.-1.body", "eq", "nods")
+            try #require(try await bob.string("messages.-1.messageType") == "emote")
+            try await submit("/shrug who knows")
+            try await bob.wait("messages.-1.body", "eq", "who knows ¯\\_(ツ)_/¯")
+
+            try await submit("/topic Plans")
+            try await bob.wait("rooms.0.topic", "eq", "Plans")
+            try await submit("/nick Ally")
+            try await eventually("bob to see the new name") {
+                let members = try await bob.cmd("members", ["room": room])["members"] as? [[String: Any]]
+                return members?.contains { $0["displayName"] as? String == "Ally" } == true
+            }
+
+            try await submit("/invite \(carol.user.userId)")
+            try await carol.wait("rooms.*.id", "contains", room)
+            try await carol.cmd("composer", ["room": room])
+            // A room she can join by its id, from another room's composer.
+            let open = try #require(try await alice.cmd("create_room", ["name": "Open", "public": true])["roomId"] as? String)
+            try await bob.cmd("composer", ["room": room, "text": "/join \(open)", "action": "submit"])
+            try await bob.wait("selectedRoomId", "eq", open)
+
+            // It asks before leaving.
+            try await bob.cmd("composer", ["room": open, "text": "/leave", "action": "submit"])
+            try await bob.wait("composer.isConfirmingLeave", "eq", true)
+
+            // A mistake stays there with the reason, and nobody receives it.
+            try await submit("/tpic oops")
+            try #require(try await alice.string("composer.text") == "/tpic oops")
+            try #require(try await alice.string("composer.problem") != nil)
+        }
+    }
 }

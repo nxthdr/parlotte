@@ -22,6 +22,26 @@ pub fn init_logging(level: String) {
         .try_init();
 }
 
+/// An emoji and what it's called.
+#[derive(uniffi::Record)]
+pub struct EmojiEntry {
+    pub emoji: String,
+    /// Such as "tada", without the colons; the usual one first.
+    pub shortcodes: Vec<String>,
+}
+
+/// Every emoji that has a shortcode, in the order of the Unicode standard.
+#[uniffi::export]
+pub fn all_emoji() -> Vec<EmojiEntry> {
+    parlotte_core::all_emoji()
+        .into_iter()
+        .map(|e| EmojiEntry {
+            emoji: e.emoji,
+            shortcodes: e.shortcodes,
+        })
+        .collect()
+}
+
 use parlotte_core::{
     EmojiInfo as CoreEmojiInfo, LoginMethods as CoreLoginMethods,
     MatrixSessionData as CoreMatrixSessionData, MessageBatch as CoreMessageBatch,
@@ -740,8 +760,9 @@ impl ParlotteClientFFI {
         Ok(self.inner.invite_user(&room_id, &user_id)?)
     }
 
-    pub fn join_room(&self, room_id: String) -> Result<(), ParlotteError> {
-        Ok(self.inner.join_room(&room_id)?)
+    /// Join a room by its ID or alias. Returns its ID.
+    pub fn join_room(&self, room: String) -> Result<String, ParlotteError> {
+        Ok(self.inner.join_room(&room)?)
     }
 
     pub fn leave_room(&self, room_id: String) -> Result<(), ParlotteError> {
@@ -1045,11 +1066,12 @@ impl ParlotteClientFFI {
         &self,
         room_id: String,
         body: String,
+        is_emote: bool,
         mentions: Vec<String>,
     ) -> Result<(), ParlotteError> {
         Ok(self
             .inner
-            .timeline_send_message(&room_id, &body, &mentions)?)
+            .timeline_send_message(&room_id, &body, is_emote, &mentions)?)
     }
 
     pub fn timeline_send_reply(
@@ -1057,11 +1079,12 @@ impl ParlotteClientFFI {
         room_id: String,
         in_reply_to: String,
         body: String,
+        is_emote: bool,
         mentions: Vec<String>,
     ) -> Result<(), ParlotteError> {
         Ok(self
             .inner
-            .timeline_send_reply(&room_id, &in_reply_to, &body, &mentions)?)
+            .timeline_send_reply(&room_id, &in_reply_to, &body, is_emote, &mentions)?)
     }
 
     pub fn timeline_toggle_reaction(

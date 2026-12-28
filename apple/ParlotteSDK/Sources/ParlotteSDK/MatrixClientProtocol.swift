@@ -14,7 +14,8 @@ public protocol MatrixClientProtocol: Sendable {
     func createDm(userId: String) async throws -> String
     func searchUsers(term: String, limit: UInt64) async throws -> [UserSearchResult]
     func publicRooms(search: String, since: String?, limit: UInt32) async throws -> PublicRoomsPage
-    func joinRoom(roomId: String) async throws
+    /// Join a room by its ID or alias. Returns its ID.
+    func joinRoom(room: String) async throws -> String
     func leaveRoom(roomId: String) async throws
     func roomMembers(roomId: String) async throws -> [RoomMemberInfo]
     func inviteUser(roomId: String, userId: String) async throws
@@ -69,8 +70,8 @@ public protocol MatrixClientProtocol: Sendable {
     func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws
     func canPinMessages(roomId: String) async throws -> Bool
     func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime?
-    func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws
-    func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws
+    func timelineSendMessage(roomId: String, body: String, isEmote: Bool, mentions: [String]) async throws
+    func timelineSendReply(roomId: String, inReplyTo: String, body: String, isEmote: Bool, mentions: [String]) async throws
     func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws
     func recoveryState() async -> RecoveryState
     func enableRecovery(passphrase: String?) async throws -> String

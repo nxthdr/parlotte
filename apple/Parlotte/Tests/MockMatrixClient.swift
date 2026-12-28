@@ -370,7 +370,14 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         try errorFor(publicRoomsError)
         return publicRoomsPages[since] ?? PublicRoomsPage(rooms: [], nextBatch: nil)
     }
-    func joinRoom(roomId: String) async throws {}
+    var joinRoomCalls: [String] = []
+    var joinRoomError: Error?
+    var joinRoomResult = "!joined:x.com"
+    func joinRoom(room: String) async throws -> String {
+        try errorFor(joinRoomError)
+        joinRoomCalls.append(room)
+        return joinRoomResult
+    }
     func roomMembers(roomId: String) async throws -> [RoomMemberInfo] {
         roomMembersCalls.append(roomId)
         return roomMembersResult
@@ -414,8 +421,8 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
     var paginateTimelineBackCalls: [(roomId: String, numEvents: UInt16)] = []
     /// Return value for `paginateTimelineBack` (true = reached start of room).
     var paginateReachedStart = true
-    var timelineSendMessageCalls: [(roomId: String, body: String, mentions: [String])] = []
-    var timelineSendReplyCalls: [(roomId: String, inReplyTo: String, body: String, mentions: [String])] = []
+    var timelineSendMessageCalls: [(roomId: String, body: String, isEmote: Bool, mentions: [String])] = []
+    var timelineSendReplyCalls: [(roomId: String, inReplyTo: String, body: String, isEmote: Bool, mentions: [String])] = []
     var timelineToggleReactionCalls: [(roomId: String, targetEventId: String, key: String)] = []
     var timelineSendMessageError: Error?
     var timelineToggleReactionError: Error?
@@ -486,13 +493,13 @@ final class MockMatrixClient: MatrixClientProtocol, @unchecked Sendable {
         return eventAtTimeResult
     }
 
-    func timelineSendMessage(roomId: String, body: String, mentions: [String]) async throws {
+    func timelineSendMessage(roomId: String, body: String, isEmote: Bool, mentions: [String]) async throws {
         try errorFor(timelineSendMessageError)
-        timelineSendMessageCalls.append((roomId, body, mentions))
+        timelineSendMessageCalls.append((roomId, body, isEmote, mentions))
     }
 
-    func timelineSendReply(roomId: String, inReplyTo: String, body: String, mentions: [String]) async throws {
-        timelineSendReplyCalls.append((roomId, inReplyTo, body, mentions))
+    func timelineSendReply(roomId: String, inReplyTo: String, body: String, isEmote: Bool, mentions: [String]) async throws {
+        timelineSendReplyCalls.append((roomId, inReplyTo, body, isEmote, mentions))
     }
 
     func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws {

@@ -1,14 +1,15 @@
 import ParlotteSDK
 
 extension AppState {
-    /// Members to offer for the "@name" being typed; empty when there is none.
-    public var mentionSuggestions: [RoomMemberInfo] {
+    /// What to offer for the "@name", ":emoji" or "/command" being typed;
+    /// empty when there is none.
+    public var composerSuggestions: [Composer.Suggestion] {
         guard composer.query != nil else { return [] }
         return composer.suggestions(excluding: ignoredUsers.union([loggedInUserId ?? ""]))
     }
 
-    public var highlightedMention: RoomMemberInfo? {
-        composer.highlighted(in: mentionSuggestions)
+    public var highlightedSuggestion: Composer.Suggestion? {
+        composer.highlighted(in: composerSuggestions)
     }
 
     /// Load the room's members for the suggestions. The composer calls this
@@ -23,31 +24,81 @@ extension AppState {
     }
 
     /// Whether a name is being typed; changes when to load the candidates.
-    public var isTypingMention: Bool { composer.query != nil }
+    public var isTypingMention: Bool { composer.query?.kind == .member }
 
-    public func moveMentionHighlight(by offset: Int) {
-        composer.moveHighlight(by: offset, in: mentionSuggestions)
+    public func moveSuggestionHighlight(by offset: Int) {
+        composer.moveHighlight(by: offset, in: composerSuggestions)
     }
 
-    public func pickMention(_ member: RoomMemberInfo) { composer.pick(member) }
-    public func dismissMentionSuggestions() { composer.dismissSuggestions() }
+    public func pickSuggestion(_ suggestion: Composer.Suggestion) { composer.pick(suggestion) }
+    public func dismissSuggestions() { composer.dismissSuggestions() }
 
-    /// Send what's in the composer and empty it. Empties it right away, so
-    /// that what's typed next isn't sent with it.
+    /// Call after each change of the text.
+    public func finishShortcode() { composer.finishShortcode() }
+
+    /// What Return does first: pick the highlighted suggestion. False when
+    /// there's nothing to pick, so the text is to be sent.
+    public func completeSuggestion() -> Bool {
+        guard !composer.hasWholeCommand, let suggestion = highlightedSuggestion else { return false }
+        composer.pick(suggestion)
+        return true
+    }
+
+    /// Send what's in the composer, or run the command in it, and empty it.
+    /// Empties it right away, so that what's typed next isn't sent with it.
+    /// Nil when there's nothing to send, or `composer.problem` says why not.
     @discardableResult
     public func sendComposer(replyingTo eventId: String? = nil) -> Task<Void, Never>? {
-        guard selectedRoomId != nil else { return nil }
-        let body = composer.text
-        let mentions = composer.mentions { memberProfiles[$0] != nil }
-        var emptied = Composer()
-        emptied.members = composer.members
-        composer = emptied
+        guard let roomId = selectedRoomId, composer.text.contains(where: { !$0.isWhitespace }) else { return nil }
+        composer.finishShortcode()
+        let parsed = SlashCommand.parse(composer.text)
+        if case .problem(let problem) = parsed {
+            composer.dismissSuggestions()
+            composer.problem = problem
+            return nil
+        }
+        let sent = composer
+        composer = Composer()
+        composer.members = sent.members
         return Task {
-            if let eventId {
-                await sendReply(eventId: eventId, body: body, mentions: mentions)
-            } else {
-                await sendMessage(body: body, mentions: mentions)
+            let mentions = sent.mentions { memberProfiles[$0] != nil }
+            func send(_ body: String, isEmote: Bool = false) async {
+                if let eventId {
+                    await sendReply(eventId: eventId, body: body, isEmote: isEmote, mentions: mentions)
+                } else {
+                    await sendMessage(body: body, isEmote: isEmote, mentions: mentions)
+                }
             }
+            switch parsed {
+            case .message(let body): await send(body)
+            case .command(.me, let argument): await send(argument, isEmote: true)
+            case .command(.shrug, let argument): await send("\(argument) ¯\\_(ツ)_/¯")
+            case .command(let command, let argument):
+                errorMessage = nil
+                await run(command, argument, in: roomId)
+                guard let error = errorMessage, selectedRoomId == roomId else { return }
+                // Give the text back, unless something else was written since.
+                guard composer.text.isEmpty else { return showProblem("/\(command.rawValue): \(error)") }
+                composer = sent
+                composer.dismissSuggestions()
+                composer.problem = error
+            case .problem: break
+            }
+        }
+    }
+
+    private func run(_ command: SlashCommand, _ argument: String, in roomId: String) async {
+        switch command {
+        case .join:
+            guard let joined = await joinRoom(argument) else { return }
+            await refreshRooms()
+            // Unless they went elsewhere in the meantime.
+            if selectedRoomId == roomId { selectedRoomId = joined }
+        case .invite: await inviteUser(userId: argument)
+        case .leave: isConfirmingLeave = true
+        case .topic: await updateRoomTopic(roomId: roomId, topic: argument)
+        case .nick: await updateDisplayName(argument)
+        case .me, .shrug: break
         }
     }
 }

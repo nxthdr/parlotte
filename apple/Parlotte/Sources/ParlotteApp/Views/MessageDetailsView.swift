@@ -83,7 +83,7 @@ struct MessageDetailsView: View {
                             if readers.isEmpty { note("Nobody else yet") }
                             ForEach(readers) { person($0.userId, readAt: $0.timestampMs) }
                         } else {
-                            note("Shown once the messages after this one are loaded")
+                            note("Shown when you're back at the latest messages")
                         }
                     }
                     .padding(.horizontal, Spacing.lg)
