@@ -22,10 +22,10 @@ public final class AppState {
     public var errorMessage: String?
     public var loggedInUserId: String?
     public var isSyncActive = false
-    /// True once the first sync response has been processed since login. Until
-    /// then the room list is genuinely empty (the initial `/sync` hasn't
-    /// returned yet), so the UI shows a "connecting" state rather than the
-    /// misleading "No rooms yet". Reset on logout.
+    /// True once the first sync response has been processed since login or
+    /// launch. Until then the room list only has what was stored on this device
+    /// (nothing after a fresh login), so the UI shows a "connecting" state
+    /// rather than the misleading "No rooms yet". Reset on logout.
     public var hasCompletedInitialSync = false
 
     /// The user-facing connection phase, as a single legible value the UI reads
@@ -547,8 +547,8 @@ public final class AppState {
 
     /// Shared post-authentication bring-up, invoked by every login and restore
     /// path once a `client` has been built and its session established (and
-    /// assigned to `self.client`). Runs the initial sync — tolerating a
-    /// transient/offline failure so it never skips `startSyncLoop`, but
+    /// assigned to `self.client`). Lists the stored rooms, runs the initial
+    /// sync — tolerating a transient/offline failure so it never skips `startSyncLoop`, but
     /// rethrowing an auth error so the caller can surface it / clear the saved
     /// session — then loads profile, ignored users, recovery and room state,
     /// and starts the persistent sync loop. Centralising this here is what lets
@@ -558,6 +558,9 @@ public final class AppState {
         isSyncActive = true
         observeSessionChanges()
         let epoch = sessionEpoch
+        // Show the rooms saved on this device right away: the sync can take
+        // long, or never answer. (After a fresh login there are none.)
+        await refreshRooms()
         do {
             try await client?.syncOnce()
         } catch {
@@ -811,6 +814,9 @@ public final class AppState {
     /// the app has focus, since the user is actively reading it.
     private func notificationCandidates(in updated: [RoomInfo]) -> [(roomId: String, roomName: String)] {
         guard notificationsEnabled, notificationDispatcher != nil else { return [] }
+        // What arrived while the app was closed isn't news: the first sync only
+        // sets the counts to compare with.
+        guard connectionState != .connecting else { return [] }
         let appIsActive = isAppActiveProvider()
         var result: [(roomId: String, roomName: String)] = []
         for room in updated where !room.isInvited {
