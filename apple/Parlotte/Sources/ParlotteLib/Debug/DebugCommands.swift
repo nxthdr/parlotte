@@ -411,11 +411,18 @@ enum DebugCommands {
                 ) else { throw DebugError.failed("no event") }
                 return event
             }
+            // Through the application, which also tells event monitors.
+            let app = NSApplication.shared
             // Queue the release first: a text field handles the press in a
             // loop of its own, which only returns once it finds the release.
-            NSApplication.shared.postEvent(try event(.leftMouseUp), atStart: false)
-            // Through the application, which also tells event monitors.
-            NSApplication.shared.sendEvent(try event(.leftMouseDown))
+            app.postEvent(try event(.leftMouseUp), atStart: true)
+            app.sendEvent(try event(.leftMouseDown))
+            // Anything else gets it from here. Not the queued one: while the
+            // real mouse moves, AppKit often changes its position to one far
+            // away, and the button would take that for a change of mind.
+            if app.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil {
+                app.sendEvent(try event(.leftMouseUp))
+            }
             try await Task.sleep(for: .milliseconds(100))
             return [:]
         },

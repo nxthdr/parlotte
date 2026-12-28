@@ -350,8 +350,8 @@ struct MessagingScenarios {
 
     /// At the bottom of a list that does scroll — and still there after the
     /// layout passes that follow.
-    private func settlesAtBottom(_ app: E2EApp) async throws {
-        try await eventually("the message list to be at the bottom") {
+    private func settlesAtBottom(_ app: E2EApp, line: Int = #line) async throws {
+        try await eventually("the message list to be at the bottom (line \(line))") {
             let first = try await scroll(app)
             guard first.scrollable > 0, abs(first.fromBottom) <= 2 else { return false }
             try await Task.sleep(for: .milliseconds(400))

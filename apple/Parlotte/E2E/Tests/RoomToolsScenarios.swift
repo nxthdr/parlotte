@@ -436,19 +436,21 @@ struct RoomToolsScenarios {
             // on a message's text, the room's title, the composer, and on the
             // button that opens it.
             try await alice.cmd("thread", ["close": true])
-            try await alice.cmd("resize_window", ["width": 1000, "height": 700])
-            for (x, y) in [(380, 588), (340, 26), (500, 670), (938, 670)] {
-                try await alice.cmd("click", ["x": 938, "y": 670])
+            // Fits on every screen (CI's is small): the clicks depend on it.
+            let size = try await alice.cmd("resize_window", ["width": 1000, "height": 600])
+            try #require(size["height"] as? Int == 600)
+            for (x, y) in [(360, 192), (340, 26), (500, 570), (938, 570)] {
+                try await alice.cmd("click", ["x": 938, "y": 570])
                 try await alice.wait("composer.isPickingImage", "eq", true)
-                try await alice.cmd("click", ["x": 850, "y": 330])
+                try await alice.cmd("click", ["x": 850, "y": 230])
                 try #require(try await alice.bool("composer.isPickingImage") == true)
                 try await alice.cmd("click", ["x": x, "y": y])
                 try await alice.wait("composer.isPickingImage", "eq", false)
             }
             // Clicking the composer is enough to go on writing.
-            try await alice.cmd("click", ["x": 938, "y": 670])
+            try await alice.cmd("click", ["x": 938, "y": 570])
             try await alice.wait("composer.isPickingImage", "eq", true)
-            try await alice.cmd("click", ["x": 500, "y": 670])
+            try await alice.cmd("click", ["x": 500, "y": 570])
             try await alice.cmd("key", ["key": "party "])
             try await alice.wait("composer.text", "eq", "party ")
             try await alice.cmd("insert_emoji", ["name": "tada"])
