@@ -97,6 +97,54 @@ struct AppStateRestoreTests {
         #expect(appState.isLoggedIn)
     }
 
+    private func room(unread: UInt64) -> RoomInfo {
+        RoomInfo(id: "!a:x.com", displayName: "Room", isEncrypted: false, isPublic: false,
+                 isDirect: false, topic: nil, isInvited: false, unreadCount: unread)
+    }
+
+    @Test("Stored rooms are listed before the launch sync returns")
+    func storedRoomsAreListedDuringLaunchSync() async {
+        let (appState, mock) = setup(profile: "restore-stored-rooms")
+        seedSavedSession(appState)
+        defer { appState.clearSavedSession() }
+        mock.roomsResult = [room(unread: 0)]
+        mock.duringSyncOnce = { _ in
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    #expect(appState.rooms.map(\.id) == ["!a:x.com"])
+                    #expect(appState.connectionState == .connecting)
+                }
+            }
+        }
+
+        await appState.restoreSession()
+
+        #expect(appState.connectionState == .syncing)
+    }
+
+    @Test("Messages received while the app was closed don't notify at launch, later ones do")
+    func launchSyncDoesNotNotify() async {
+        let (appState, mock) = setup(profile: "restore-notifications")
+        seedSavedSession(appState)
+        defer { appState.clearSavedSession() }
+        let dispatcher = MockNotificationDispatcher()
+        appState.notificationDispatcher = dispatcher
+        appState.isAppActiveProvider = { true }
+        mock.roomsResult = [room(unread: 0)]
+        let caughtUp = room(unread: 3)
+        mock.duringSyncOnce = { _ in
+            DispatchQueue.main.sync { MainActor.assumeIsolated { mock.roomsResult = [caughtUp] } }
+        }
+
+        await appState.restoreSession()
+        #expect(appState.rooms.first?.unreadCount == 3)
+        #expect(dispatcher.postedNotifications.isEmpty)
+
+        mock.roomsResult = [room(unread: 4)]
+        await appState.handleSyncUpdate()
+        #expect(dispatcher.postedNotifications.count == 1)
+    }
+
     private func seedSavedOidcSession(_ appState: AppState) {
         appState.saveOidcSession(oidcSession(access: "old-access", refresh: "old-refresh"),
                                  homeserverURL: "http://localhost:8008")
