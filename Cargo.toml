@@ -15,7 +15,7 @@ license = "MIT"
 matrix-sdk = { version = "0.18", features = ["e2e-encryption", "sqlite", "markdown"] }
 # Only for types matrix-sdk returns but doesn't re-export; keep the same version.
 matrix-sdk-base = "0.18"
-matrix-sdk-ui = { version = "0.18" }
+matrix-sdk-ui = { version = "0.21" }
 futures-util = "0.3"
 uniffi = { version = "0.33" }
 tokio = { version = "1", features = ["full"] }
