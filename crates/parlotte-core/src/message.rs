@@ -1,7 +1,8 @@
 /// A single reaction on a message.
 #[derive(Debug, Clone)]
 pub struct ReactionInfo {
-    /// The event ID of the m.reaction event itself (needed for redaction/toggle).
+    /// The event ID of the m.reaction event itself. Empty in timelines: the
+    /// SDK keeps it to itself there, and toggles by key.
     pub event_id: String,
     /// The emoji key (e.g. "👍").
     pub key: String,

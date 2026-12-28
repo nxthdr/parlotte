@@ -80,6 +80,33 @@ struct SearchTests {
         #expect(appState.search?.results.map(\.eventId) == ["old"])
     }
 
+    @Test("Messages decrypted late show up by themselves, unless they're in another room")
+    func decrypted() async throws {
+        appState.openSearch()
+        try await settle { mock.searchCalls.count == 1 }
+        mock.searchResults = [result("late")]
+        appState.handleMessagesDecrypted(roomId: "!other:x.com")
+        appState.handleMessagesDecrypted(roomId: room)
+        try await settle { appState.search?.results.map(\.eventId) == ["late"] }
+        #expect(mock.searchCalls.count == 2)
+    }
+
+    @Test("Messages decrypted while going further back show up once that's done")
+    func decryptedDuringOlder() async throws {
+        mock.olderSearchResults = [[]]
+        appState.openSearch()
+        try await settle { mock.searchCalls.count == 1 }
+        mock.duringSearch = { [mock, appState, late = result("late"), room] in
+            mock.duringSearch = nil
+            mock.searchResults = [late]
+            await appState.handleMessagesDecrypted(roomId: room)
+        }
+        await appState.searchOlderMessages()
+        try await settle { appState.search?.results.map(\.eventId) == ["late"] }
+        #expect(mock.searchCalls.count == 3)
+        #expect(appState.search?.isSearchingOlder == false)
+    }
+
     @Test("Another room, or logging out, closes it")
     func closes() async {
         appState.openSearch()

@@ -287,7 +287,8 @@ struct DebugServerTests {
             appState.errorMessage = "boom"
         }
         let (status, body) = try await client.post("/wait", body: [
-            "path": "errorMessage", "op": "eq", "value": "boom", "timeout": 3,
+            // Long, as other tests can keep the main thread busy for seconds.
+            "path": "errorMessage", "op": "eq", "value": "boom", "timeout": 30,
         ])
         #expect(status == 200)
         #expect(body["value"] as? String == "boom")

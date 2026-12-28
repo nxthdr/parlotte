@@ -401,9 +401,13 @@ final class MockMatrixClient: @preconcurrency MatrixClientProtocol {
     var searchResults: [SearchResult] = []
     var olderSearchResults: [[SearchResult]] = []
     var searchOlderError: Error?
+    /// Runs once a search has its results, before it returns them.
+    var duringSearch: (() async -> Void)?
     func searchMessages(query: String, roomId: String?, limit: UInt32) async throws -> [SearchResult] {
         searchCalls.append((query, roomId, limit))
-        return Array(searchResults.prefix(Int(limit)))
+        let found = Array(searchResults.prefix(Int(limit)))
+        await duringSearch?()
+        return found
     }
     func searchCoverage(roomId: String) async throws -> SearchCoverage {
         SearchCoverage(sinceMs: nil, isComplete: olderSearchResults.isEmpty, hasUndecrypted: false)

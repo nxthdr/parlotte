@@ -5,6 +5,22 @@
   ],
   "packageRules": [
     {
+      "description": "One release: they only build together",
+      "matchPackageNames": [
+        "matrix-sdk",
+        "matrix-sdk-base",
+        "matrix-sdk-ui"
+      ],
+      "groupName": "matrix-sdk"
+    },
+    {
+      "description": "Must be the version matrix-sdk-sqlite uses: bump it along with the SDK",
+      "matchPackageNames": [
+        "rusqlite"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Synapse supports Python <= 3.13; the macOS CI job installs it natively (scripts/synapse-native.sh)",
       "matchDepNames": [
         "python"

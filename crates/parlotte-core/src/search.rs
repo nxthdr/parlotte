@@ -5,9 +5,9 @@
 //! cache does: from sync, from scrolling back, or decrypted late. It can also
 //! go back through a room's history on its own (`search_older`).
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use matrix_sdk::deserialized_responses::TimelineEvent;
-use matrix_sdk::event_cache::RedecryptorReport;
+use matrix_sdk::event_cache::{DecryptionRetryRequest, RedecryptorReport};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::events::room::message::{
     sanitize::remove_plain_reply_fallback, MessageType, Relation, RoomMessageEventContent,
@@ -23,13 +23,15 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
 
 use crate::error::{ParlotteError, Result};
+use crate::event_cache::{event_cache, loaded_events};
 
 /// A message that matches a search.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,8 @@ pub(crate) struct SearchIndex {
     path: Option<PathBuf>,
     /// How often `forget_progress` was called.
     gaps: AtomicU64,
+    /// Rooms where messages that couldn't be read were just taken in.
+    decrypted: broadcast::Sender<OwnedRoomId>,
     /// Keeps the index up to date; see `follow`.
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -121,6 +125,7 @@ impl SearchIndex {
             db: Mutex::new(db.unwrap_or_else(in_memory)),
             path,
             gaps: AtomicU64::new(0),
+            decrypted: broadcast::channel(100).0,
             task: Mutex::new(None),
         }
     }
@@ -147,16 +152,29 @@ impl SearchIndex {
         }
     }
 
+    /// The rooms where a search may find more, as late keys arrive.
+    pub fn subscribe_to_decrypted(&self) -> broadcast::Receiver<OwnedRoomId> {
+        self.decrypted.subscribe()
+    }
+
     /// Start keeping the index up to date. Does nothing if it already is.
-    pub fn follow(self: &Arc<Self>, client: &Client, runtime: &tokio::runtime::Runtime) {
+    pub fn follow(
+        self: &Arc<Self>,
+        client: &Client,
+        runtime: &tokio::runtime::Runtime,
+    ) -> Result<()> {
         let mut task = self.task.lock().unwrap();
         if task.as_ref().is_some_and(|t| !t.is_finished()) {
-            return;
+            return Ok(());
         }
         // Subscribed right here, so that the sync about to start isn't missed.
-        let changes = client.event_cache().subscribe_to_room_generic_updates();
+        let cache = event_cache(client)?;
+        let changes = cache.subscribe_to_room_generic_updates();
+        let decrypted = cache.subscribe_to_decryption_reports();
         let syncs = client.subscribe_to_all_room_updates();
-        *task = Some(runtime.spawn(follow(self.clone(), client.clone(), changes, syncs)));
+        let task_client = client.clone();
+        *task = Some(runtime.spawn(follow(self.clone(), task_client, changes, decrypted, syncs)));
+        Ok(())
     }
 
     /// The newest messages that have every word of `query`; the words may be
@@ -314,11 +332,9 @@ impl SearchIndex {
             return self.coverage(room).await;
         }
         let client = room.client();
-        let mut reports = Box::pin(client.event_cache().subscribe_to_decryption_reports());
+        let mut reports = Box::pin(event_cache(&client)?.subscribe_to_decryption_reports());
         let mut options = MessagesOptions::backward().from(token.as_deref());
         options.limit = UInt::from(OLDER_PAGE);
-        // Also puts them in the event cache, which decrypts them once their
-        // keys arrive.
         let page = room
             .messages(options)
             .await
@@ -332,6 +348,7 @@ impl SearchIndex {
             .map(|time| time.0.into())
             .or(coverage.since_ms);
         self.apply(&room_id, &changes(&page.chunk, room))?;
+        save_undecrypted(room, &page.chunk).await?;
 
         // On a new device that's most of them. Wait for the keys, as long as
         // they keep coming; `follow` takes in what comes later.
@@ -339,7 +356,7 @@ impl SearchIndex {
             .chunk
             .iter()
             .filter(|event| event.kind.is_utd())
-            .filter_map(TimelineEvent::event_id)
+            .filter_map(|event| event.event_id().map(ToOwned::to_owned))
             .collect();
         while !locked.is_empty() {
             let Ok(Some(report)) = tokio::time::timeout(KEYS_TIMEOUT, reports.next()).await else {
@@ -367,17 +384,16 @@ impl SearchIndex {
 }
 
 /// Take in what the event cache receives, room by room.
-async fn follow(
+async fn follow<E>(
     index: Arc<SearchIndex>,
     client: Client,
     mut changed: tokio::sync::broadcast::Receiver<
         matrix_sdk::event_cache::RoomEventCacheGenericUpdate,
     >,
+    decrypted: impl Stream<Item = std::result::Result<RedecryptorReport, E>>,
     mut syncs: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
 ) {
-    // Borrows from the client, hence only here; the full pass below covers what
-    // was decrypted just before.
-    let mut decrypted = Box::pin(client.event_cache().subscribe_to_decryption_reports());
+    let mut decrypted = pin!(decrypted);
     // Events already taken in, which is most of what a room holds in memory.
     let mut seen: HashSet<OwnedEventId> = HashSet::new();
     // Rooms to go through entirely, and when to start with all of them.
@@ -424,6 +440,8 @@ async fn follow(
                     if let Err(e) = take_in_decrypted(&index, &room, &events).await {
                         tracing::warn!("failed to index decrypted messages: {e}");
                     }
+                    // Fails when nobody listens.
+                    let _ = index.decrypted.send(room_id);
                 }
                 Some(Ok(RedecryptorReport::BackupAvailable)) => {}
                 Some(Ok(RedecryptorReport::Lagging) | Err(_)) => everything_at = retry(),
@@ -446,18 +464,19 @@ async fn follow(
 
 /// Take in the new messages among those the event cache has in memory.
 async fn take_in_loaded(index: &SearchIndex, room: &Room, seen: &mut HashSet<OwnedEventId>) {
-    let Ok((cache, _handles)) = room.event_cache().await else {
-        return;
-    };
-    let Ok(mut events) = cache.events().await else {
+    let Ok(mut events) = loaded_events(room).await else {
         return;
     };
     events.retain(|event| {
-        !event.kind.is_utd() && event.event_id().is_some_and(|id| !seen.contains(&id))
+        !event.kind.is_utd() && event.event_id().is_some_and(|id| !seen.contains(id))
     });
     let changes = changes(&events, room);
     match tokio::task::block_in_place(|| index.apply(room.room_id().as_str(), &changes)) {
-        Ok(()) => seen.extend(events.iter().filter_map(TimelineEvent::event_id)),
+        Ok(()) => seen.extend(
+            events
+                .iter()
+                .filter_map(|event| event.event_id().map(ToOwned::to_owned)),
+        ),
         Err(e) => tracing::warn!("failed to index new messages: {e}"),
     }
 }
@@ -487,6 +506,42 @@ async fn take_in_decrypted(
         }
     }
     tokio::task::block_in_place(|| index.apply(room.room_id().as_str(), &changes(&events, room)))
+}
+
+/// Put the messages that can't be read yet in the event cache, which decrypts
+/// them once their keys arrive. The SDK only does so for those it loads itself.
+async fn save_undecrypted(room: &Room, events: &[TimelineEvent]) -> Result<()> {
+    let locked: Vec<_> = events.iter().filter(|e| e.kind.is_utd()).collect();
+    if locked.is_empty() {
+        return Ok(());
+    }
+    let client = room.client();
+    {
+        let store = client.event_cache_store().lock().await;
+        let store = usable(store.map_err(cache_error)?);
+        for event in &locked {
+            let id = event.event_id();
+            // Not over one that was decrypted meanwhile.
+            if let Some(id) = id {
+                let known = store.find_event(room.room_id(), id).await;
+                if known.map_err(cache_error)?.is_some() {
+                    continue;
+                }
+            }
+            let saved = store.save_event(room.room_id(), (*event).clone()).await;
+            saved.map_err(cache_error)?;
+        }
+    }
+    // Keys that came before they were saved have been missed.
+    event_cache(&client)?.request_decryption(DecryptionRetryRequest {
+        room_id: room.room_id().to_owned(),
+        utd_session_ids: locked
+            .iter()
+            .filter_map(|event| event.kind.session_id().map(ToOwned::to_owned))
+            .collect(),
+        refresh_info_session_ids: BTreeSet::new(),
+    });
+    Ok(())
 }
 
 async fn stored_events(room: &Room, event_type: &str) -> Result<Vec<TimelineEvent>> {
