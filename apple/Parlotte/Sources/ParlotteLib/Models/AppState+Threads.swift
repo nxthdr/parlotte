@@ -92,7 +92,11 @@ extension AppState {
            !messages.contains(where: { $0.eventId == oldest.eventId }) {
             thread?.hasMoreMessages = true
         }
+        let newest = thread?.loaded.last { !$0.eventId.isEmpty }?.eventId
         thread?.loaded = messages
+        if let newest, let latest = messages.last(where: { !$0.eventId.isEmpty })?.eventId, latest != newest {
+            acknowledgeThreadReply(latest)
+        }
         if detailsEventId != nil, messageDetails == nil { detailsEventId = nil }
     }
 
@@ -114,6 +118,21 @@ extension AppState {
             guard thread?.scrollTarget == target else { return }
             thread?.scrollTarget = nil
             if highlightedEventId == eventId { highlightedEventId = nil }
+        }
+    }
+
+    /// A reply that just appeared. Not left to `acknowledgeThreadReplies`,
+    /// which waits for the room list: the user may be in another room by then.
+    private func acknowledgeThreadReply(_ eventId: String) {
+        guard isAppActiveProvider(), !isShowingHistory, let client, let roomId = selectedRoomId,
+              eventId != lastThreadReceiptEventId else { return }
+        lastThreadReceiptEventId = eventId
+        Task {
+            do {
+                try await client.sendReadReceipt(roomId: roomId, eventId: eventId)
+            } catch {
+                if lastThreadReceiptEventId == eventId { lastThreadReceiptEventId = nil }
+            }
         }
     }
 

@@ -138,6 +138,26 @@ struct ThreadTests {
         #expect(appState.threadMessages.map(\.eventId) == ["$root"])
     }
 
+    @Test("A reply that appears in the open thread is read, even if the user leaves the room right away")
+    func readBeforeLeaving() async {
+        await openThread([message("$root"), message("$old")])
+        await settle()
+        let before = mock.sendReadReceiptCalls.count
+        let id = appState.thread!.id
+        appState.isAppActiveProvider = { false }
+        appState.handleThreadUpdate(id: id, messages: [message("$root"), message("$old"), message("$away")])
+        await settle()
+        #expect(mock.sendReadReceiptCalls.count == before)
+
+        appState.isAppActiveProvider = { true }
+        let room = appState.selectedRoomId
+        appState.handleThreadUpdate(id: id, messages: [message("$root"), message("$old"), message("$new")])
+        appState.selectedRoomId = nil
+        await settle()
+        #expect(mock.sendReadReceiptCalls.dropFirst(before).map(\.eventId) == ["$new"])
+        #expect(mock.sendReadReceiptCalls.last?.roomId == room)
+    }
+
     @Test("The newest reply in any thread is marked as read, once, and only when the user is there")
     func receipts() async {
         await settle()

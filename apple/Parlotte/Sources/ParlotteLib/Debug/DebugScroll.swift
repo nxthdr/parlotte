@@ -44,6 +44,14 @@ enum DebugScroll {
                 try await frame()
                 sample()
             }
+            // AppKit drops a movement it hasn't shown yet when the fingers
+            // lift, which on a slow frame would look like the list jumping.
+            // Real fingers rest for longer than that. If the list doesn't
+            // catch up, the samples show it.
+            for _ in 0..<10 where samples.last!["fromBottom"]! - samples[0]["fromBottom"]! < sent {
+                try await frame()
+                sample()
+            }
             post(0, phase: 4, to: list)
         }
         for _ in 0..<60 {
