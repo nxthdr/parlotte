@@ -8,6 +8,7 @@ use matrix_sdk::{Client, Room};
 use tokio::sync::OnceCell;
 
 use crate::error::{ParlotteError, Result};
+use crate::event_cache::loaded_events;
 use crate::timeline::extract_thread_root;
 
 /// What a room notifies about.
@@ -91,14 +92,11 @@ impl UnreadCounts {
 
 /// Mentions of the user in threads since the last message they read or wrote.
 async fn unread_thread_mentions(room: &Room) -> u64 {
-    let Ok((cache, _handles)) = room.event_cache().await else {
-        return 0;
-    };
-    let events = cache.events().await.unwrap_or_default();
+    let events = loaded_events(room).await.unwrap_or_default();
     let read = room.read_receipts().latest_active.map(|r| r.event_id);
     let mut mentions = 0;
     for event in events.iter().rev() {
-        let is_read = read.is_some() && event.event_id() == read;
+        let is_read = read.is_some() && event.event_id() == read.as_deref();
         if is_read || event.sender().as_deref() == Some(room.own_user_id()) {
             return mentions;
         }

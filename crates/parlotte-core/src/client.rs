@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use crate::checkpoint;
 use crate::error::{ParlotteError, Result};
+use crate::event_cache::loaded_events;
 use crate::image_packs::{ImagePack, PackImage};
 use crate::message::{
     AudioInfo, EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo,
@@ -174,10 +175,6 @@ impl ParlotteClient {
             let client = builder.build().await.map_err(|e| ParlotteError::Network {
                 message: e.to_string(),
             })?;
-
-            // NB: the event cache is NOT subscribed here — see
-            // `ensure_event_cache`. Doing it before login killed the SDK's
-            // redecryptor for the whole session.
 
             Ok::<_, ParlotteError>(client)
         })?;
@@ -1304,26 +1301,10 @@ impl ParlotteClient {
         })
     }
 
-    /// Subscribe the event cache (which backs the Timeline). Idempotent.
-    ///
-    /// Must run once the client is authenticated — the first sync and the
-    /// first timeline are the call sites. The cache's redecryptor (which
-    /// re-decrypts "Unable to decrypt" events when their room key arrives
-    /// late, or is fetched from key backup) attaches to the OlmMachine when
-    /// the cache is subscribed; with no OlmMachine yet (before login/restore)
-    /// that background task exits for good, so UTDs never healed. Subscribing
-    /// before the first sync still means every synced event is cached.
-    fn ensure_event_cache(&self) -> Result<()> {
-        // `subscribe` spawns its background tasks onto the current runtime.
-        let _guard = self.runtime.enter();
-        self.client()
-            .event_cache()
-            .subscribe()
-            .map_err(|e| ParlotteError::Unknown {
-                message: format!("failed to enable event cache: {e}"),
-            })?;
-        self.search_index.follow(self.client(), &self.runtime);
-        Ok(())
+    /// Keep the search index up to date from now on. Idempotent. Called before
+    /// the first sync and the first timeline, so that it misses nothing.
+    fn follow_messages(&self) -> Result<()> {
+        self.search_index.follow(self.client(), &self.runtime)
     }
 
     /// Search the messages this device knows, encrypted ones included, newest
@@ -1352,7 +1333,7 @@ impl ParlotteClient {
 
     /// Extend `search_messages` to the next page of a room's history.
     pub fn search_older_messages(&self, room_id: &str) -> Result<SearchCoverage> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         let room = self.room(room_id)?;
         self.runtime
             .block_on_large_stack(self.search_index.search_older(&room))
@@ -1360,7 +1341,7 @@ impl ParlotteClient {
 
     /// Perform a single sync cycle. Useful for tests and initial sync.
     pub fn sync_once(&self) -> Result<()> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         tracing::debug!("sync_once starting");
         let result = self
             .runtime
@@ -1376,7 +1357,7 @@ impl ParlotteClient {
     /// The listener is called after each successful sync response.
     /// Uses long-polling (30s timeout) instead of periodic polling.
     pub fn start_sync(&self, listener: Arc<dyn SyncListener>) -> Result<()> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         self.sync_manager
             .start_persistent_sync(self.client().clone(), &self.runtime, listener)
     }
@@ -1399,7 +1380,7 @@ impl ParlotteClient {
     /// messages, edits, redactions, reactions, decryption retries, local
     /// echoes). Replaces any previously-active timeline.
     pub fn start_timeline(&self, room_id: &str, listener: Arc<dyn TimelineListener>) -> Result<()> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         self.timeline_manager
             .start(self.client(), &self.runtime, room_id, listener)
     }
@@ -1432,7 +1413,7 @@ impl ParlotteClient {
         event_id: &str,
         listener: Arc<dyn TimelineListener>,
     ) -> Result<Option<String>> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         let thread = self.timeline_manager.start_at(
             self.client(),
             &self.runtime,
@@ -1451,13 +1432,15 @@ impl ParlotteClient {
         root: &str,
         listener: Arc<dyn TimelineListener>,
     ) -> Result<()> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         let root_event_id = parse_event_id(root)?;
         self.thread_timeline.start_focused(
             self.client(),
             &self.runtime,
             room_id,
-            TimelineFocus::Thread { root_event_id },
+            TimelineFocus::Thread {
+                thread_id: root_event_id,
+            },
             listener,
         )
     }
@@ -1485,11 +1468,7 @@ impl ParlotteClient {
     pub fn latest_message_id(&self, room_id: &str) -> Result<Option<String>> {
         let room = self.room(room_id)?;
         self.runtime.block_on_large_stack(async {
-            let failed = |e| ParlotteError::Room {
-                message: format!("failed to load the latest message: {e}"),
-            };
-            let (cache, _handles) = room.event_cache().await.map_err(failed)?;
-            let events = cache.events().await.map_err(failed)?;
+            let events = loaded_events(&room).await?;
             let newest = events.iter().rev().find(|event| {
                 matches!(
                     event.kind.event_type().as_deref(),
@@ -1517,7 +1496,7 @@ impl ParlotteClient {
         room_id: &str,
         listener: Arc<dyn TimelineListener>,
     ) -> Result<()> {
-        self.ensure_event_cache()?;
+        self.follow_messages()?;
         self.pinned_timeline.start_focused(
             self.client(),
             &self.runtime,
@@ -2625,7 +2604,13 @@ impl ParlotteClient {
             // from ever acquiring the lock to cancel.
             let handle = { active_reset.lock().await.take() };
             if let Some(handle) = handle {
-                handle.reset(None).await.map_err(|e| ParlotteError::Auth {
+                let CrossSigningResetAuthType::OAuth(info) = handle.auth_type() else {
+                    return Err(ParlotteError::Auth {
+                        message: "this reset can't be approved in a browser".to_owned(),
+                    });
+                };
+                let auth = info.as_auth_data();
+                handle.reset(auth).await.map_err(|e| ParlotteError::Auth {
                     message: format!("identity reset failed: {e}"),
                 })?;
             }

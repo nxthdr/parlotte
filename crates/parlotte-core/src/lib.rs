@@ -5,6 +5,7 @@ pub mod client;
 pub mod devices;
 pub mod emoji;
 pub mod error;
+mod event_cache;
 pub mod image_packs;
 pub mod message;
 pub mod notifications;

@@ -29,8 +29,8 @@ use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
-    EventSendState, EventTimelineItem, MsgLikeKind, ReactionStatus, RoomExt, ThreadSummary,
-    Timeline, TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId, TimelineFocus,
+    EventSendState, EventTimelineItem, MsgLikeKind, RoomExt, ThreadSummary, Timeline,
+    TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId, TimelineFocus,
     TimelineItem, TimelineItemContent,
 };
 
@@ -39,6 +39,7 @@ use crate::client::{
     sticker_message,
 };
 use crate::error::{ParlotteError, Result};
+use crate::event_cache::loaded_events;
 use crate::image_packs::{self, PackImage};
 use crate::message::{MessageInfo, ReactionInfo, ReadReceipt, ThreadInfo};
 use crate::stack::BlockOnLargeStack;
@@ -207,7 +208,7 @@ impl TimelineManager {
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let thread = match &focus {
-            TimelineFocus::Thread { root_event_id } => Some(root_event_id.clone()),
+            TimelineFocus::Thread { thread_id } => Some(thread_id.clone()),
             _ => None,
         };
 
@@ -581,10 +582,7 @@ struct ThreadReplies(HashMap<OwnedEventId, ThreadInfo>);
 
 impl ThreadReplies {
     async fn load(room: &Room) -> Self {
-        let events = match room.event_cache().await {
-            Ok((cache, _handles)) => cache.events().await.unwrap_or_default(),
-            Err(_) => vec![],
-        };
+        let events = loaded_events(room).await.unwrap_or_default();
         Self::count(events.iter().map(|event| event.raw()))
     }
 
@@ -677,7 +675,7 @@ fn timeline_item_to_message(item: &TimelineItem, replies: &ThreadReplies) -> Opt
     match ev.content() {
         TimelineItemContent::MsgLike(msglike) => {
             let replied_to_event_id = msglike.in_reply_to.as_ref().map(|d| d.event_id.to_string());
-            let reactions = collect_reactions(msglike);
+            let reactions = collect_reactions(ev);
             let thread = replies.info(
                 ev.event_id(),
                 msglike.thread_summary.as_ref().and_then(thread_info),
@@ -790,18 +788,13 @@ fn read_receipts<'a>(
 }
 
 /// Flatten the timeline's reaction aggregation (key -> sender -> info) into our
-/// flat `ReactionInfo` list. Remote reactions carry the reaction event id
-/// (needed for redaction); local echoes don't have one yet.
-fn collect_reactions(msglike: &matrix_sdk_ui::timeline::MsgLikeContent) -> Vec<ReactionInfo> {
+/// flat `ReactionInfo` list.
+fn collect_reactions(event: &EventTimelineItem) -> Vec<ReactionInfo> {
     let mut out = Vec::new();
-    for (key, by_user) in msglike.reactions.iter() {
-        for (user_id, info) in by_user.iter() {
-            let event_id = match &info.status {
-                ReactionStatus::RemoteToRemote(eid) => eid.to_string(),
-                _ => String::new(),
-            };
+    for (key, by_user) in event.reactions().iter() {
+        for user_id in by_user.keys() {
             out.push(ReactionInfo {
-                event_id,
+                event_id: String::new(),
                 key: key.clone(),
                 sender: user_id.to_string(),
             });

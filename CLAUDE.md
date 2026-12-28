@@ -20,7 +20,7 @@ parlotte/
 
 ### Core (`parlotte-core`)
 
-The core is the heart of parlotte. It wraps `matrix-sdk` (v0.18) behind a clean, platform-agnostic API. Every platform UI consumes only this API — no platform-specific code touches the Matrix SDK directly.
+The core is the heart of parlotte. It wraps `matrix-sdk` (v0.21) behind a clean, platform-agnostic API. Every platform UI consumes only this API — no platform-specific code touches the Matrix SDK directly.
 
 Key type: `ParlotteClient` — owns a `matrix_sdk::Client` and a `tokio::Runtime`. All public methods are synchronous (via `block_on_large_stack`, `stack.rs`), making them trivial to call from any FFI boundary. Never call `runtime.block_on` directly: it polls on the caller's thread, and FFI callers' small stacks (GCD: ~512 KiB) overflow on matrix-sdk futures.
 
@@ -37,10 +37,8 @@ Modules:
 - `timeline.rs` — `TimelineManager`: wraps the `matrix-sdk-ui` `Timeline` for the
   active room. Subscribes to the diff stream and emits full `MessageInfo`
   snapshots via a `TimelineListener` callback; handles back-pagination and
-  local-echo sends (message/reply/reaction). The Timeline is backed by the
-  event cache, which `ensure_event_cache` subscribes at the first sync /
-  timeline — never before authentication, or the SDK's redecryptor dies and
-  "Unable to decrypt" events never heal.
+  local-echo sends (message/reply/reaction)
+- `event_cache.rs` — reads the SDK's event cache, which backs the Timeline
 
 ### FFI (`parlotte-ffi`)
 
@@ -237,7 +235,7 @@ the work improves a feature already listed, leave the roadmap alone.
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Matrix SDK | `matrix-sdk` 0.18 | Official Rust SDK, actively maintained, used by Element X |
+| Matrix SDK | `matrix-sdk` 0.21 | Official Rust SDK, actively maintained, used by Element X |
 | Message handling | `matrix-sdk-ui` `Timeline` | Snapshot-driven UI: SDK merges local echoes, edits, redactions, reactions, UTD-retry and pagination — far less custom reconciliation than the raw `/messages` API |
 | Sync strategy | Standard `/sync` | Simpler starting point. Migration target for scale is `matrix-sdk-ui` `SyncService` + `RoomListService` (Simplified Sliding Sync, MSC4186 — native, no proxy), which would also supersede the manual sync loop and the hand-rolled room list + recency sort |
 | FFI | UniFFI proc-macros | No UDL duplication, native async support, maintained by Mozilla |
