@@ -64,7 +64,7 @@ public struct Composer {
 
     /// The room's custom emoji.
     var customEmoji: [PackImage] = []
-    /// Whether the panel with custom emoji and stickers is open.
+    /// Whether the panel with emoji and stickers is open.
     public var isPickingImage = false
 
     static let maxSuggestions = 6
@@ -136,6 +136,11 @@ public struct Composer {
         query = nil
         if case .member(let member) = suggestion { picked.append((member.shownName, member.userId)) }
         if case .customEmoji(let image) = suggestion { pickedEmoji[image.shortcode] = image }
+    }
+
+    mutating func insert(_ emoji: String) {
+        text += emoji
+        query = nil
     }
 
     mutating func insert(_ image: PackImage) {

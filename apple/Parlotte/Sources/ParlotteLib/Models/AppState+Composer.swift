@@ -41,7 +41,9 @@ extension AppState {
         self[composer: place].pick(suggestion)
     }
 
-    /// Put a custom emoji after the text.
+    /// Put an emoji after the text.
+    public func insert(_ emoji: String, in place: ComposerPlace = .room) { self[composer: place].insert(emoji) }
+
     public func insert(_ image: PackImage, in place: ComposerPlace = .room) { self[composer: place].insert(image) }
 
     public func dismissSuggestions(in place: ComposerPlace = .room) { self[composer: place].dismissSuggestions() }

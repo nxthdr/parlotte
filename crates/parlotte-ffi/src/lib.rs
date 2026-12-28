@@ -28,6 +28,38 @@ pub struct EmojiEntry {
     pub emoji: String,
     /// Such as "tada", without the colons; the usual one first.
     pub shortcodes: Vec<String>,
+    pub group: EmojiGroup,
+}
+
+/// In the order of the Unicode standard.
+#[derive(uniffi::Enum)]
+pub enum EmojiGroup {
+    SmileysAndEmotion,
+    PeopleAndBody,
+    AnimalsAndNature,
+    FoodAndDrink,
+    TravelAndPlaces,
+    Activities,
+    Objects,
+    Symbols,
+    Flags,
+}
+
+impl From<parlotte_core::EmojiGroup> for EmojiGroup {
+    fn from(group: parlotte_core::EmojiGroup) -> Self {
+        use parlotte_core::EmojiGroup as G;
+        match group {
+            G::SmileysAndEmotion => Self::SmileysAndEmotion,
+            G::PeopleAndBody => Self::PeopleAndBody,
+            G::AnimalsAndNature => Self::AnimalsAndNature,
+            G::FoodAndDrink => Self::FoodAndDrink,
+            G::TravelAndPlaces => Self::TravelAndPlaces,
+            G::Activities => Self::Activities,
+            G::Objects => Self::Objects,
+            G::Symbols => Self::Symbols,
+            G::Flags => Self::Flags,
+        }
+    }
 }
 
 /// Every emoji that has a shortcode, in the order of the Unicode standard.
@@ -38,6 +70,7 @@ pub fn all_emoji() -> Vec<EmojiEntry> {
         .map(|e| EmojiEntry {
             emoji: e.emoji,
             shortcodes: e.shortcodes,
+            group: e.group.into(),
         })
         .collect()
 }

@@ -78,6 +78,8 @@ struct ComposerView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.lg)
                     .strokeBorder(AppColor.border, lineWidth: 1)
+                    // It would take the clicks on its middle line.
+                    .allowsHitTesting(false)
             )
             .padding(.horizontal, Spacing.md)
             .padding(.bottom, Spacing.md)
@@ -140,7 +142,6 @@ struct ComposerView: View {
                     }
                 }
 
-            if !appState.imagePacks.isEmpty {
             Button { appState[composer: place].isPickingImage.toggle() } label: {
                 Image(systemName: "face.smiling")
                     .font(.system(size: 16))
@@ -148,9 +149,9 @@ struct ComposerView: View {
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(.plain)
-            .help("Custom emoji and stickers")
-            .accessibilityLabel("Custom emoji and stickers")
-        }
+            .background(PickerButtonArea())
+            .help("Emoji and stickers")
+            .accessibilityLabel("Emoji and stickers")
 
         let canSend = !appState[composer: place].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button {
@@ -213,7 +214,7 @@ struct ComposerSuggestions: View {
             .padding(Spacing.xs)
             .frame(maxWidth: 340)
             .background(AppColor.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.lg))
-            .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(AppColor.border))
+            .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(AppColor.border).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
         }
     }

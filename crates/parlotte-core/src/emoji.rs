@@ -1,4 +1,6 @@
-//! The emoji the composer can complete.
+//! The emoji the composer offers.
+
+pub use emojis::Group as EmojiGroup;
 
 /// An emoji and what it's called.
 #[derive(Debug, Clone)]
@@ -6,6 +8,7 @@ pub struct EmojiEntry {
     pub emoji: String,
     /// Such as "tada", without the colons; the usual one first.
     pub shortcodes: Vec<String>,
+    pub group: EmojiGroup,
 }
 
 /// Every emoji that has a shortcode, in the order of the Unicode standard.
@@ -14,6 +17,7 @@ pub fn all_emoji() -> Vec<EmojiEntry> {
         .map(|e| EmojiEntry {
             emoji: e.as_str().to_owned(),
             shortcodes: e.shortcodes().map(ToOwned::to_owned).collect(),
+            group: e.group(),
         })
         .filter(|e| !e.shortcodes.is_empty())
         .collect()

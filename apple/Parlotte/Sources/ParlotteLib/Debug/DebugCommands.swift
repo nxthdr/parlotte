@@ -182,10 +182,15 @@ enum DebugCommands {
             }
             return ["composer": DebugJSON.composer(s, in: place)]
         },
-        "insert_emoji": Command(args: "name=shortcode [thread=false] [room]", help: "Put a custom emoji in the composer, as if picked from the panel") { a, s in
+        "insert_emoji": Command(args: "name=shortcode [thread=false] [room]", help: "Put a custom or standard emoji in the composer, as if picked from the panel") { a, s in
             try await selectIfGiven(a, s)
             let place: ComposerPlace = a.bool("thread") ? .thread : .room
-            try s.insert(await packImage(a, s) { $0.isEmoticon }, in: place)
+            if !s.customEmoji.contains(where: { $0.shortcode == a.raw["name"] as? String }),
+               let emoji = EmojiSearch.emoji(for: try a.string("name")) {
+                s.insert(emoji, in: place)
+            } else {
+                try s.insert(await packImage(a, s) { $0.isEmoticon }, in: place)
+            }
             return ["composer": DebugJSON.composer(s, in: place)]
         },
         "send_sticker": Command(args: "name=shortcode [thread=false] [replyTo=eventId] [room]", help: "Send a sticker of the room's packs") { a, s in
@@ -194,7 +199,7 @@ enum DebugCommands {
             await s.sendSticker(image, in: a.bool("thread") ? .thread : .room, replyingTo: a.raw["replyTo"] as? String)
             return [:]
         },
-        "image_picker": Command(args: "open=true [thread=false] [room]", help: "Open or close the panel with custom emoji and stickers") { a, s in
+        "image_picker": Command(args: "open=true [thread=false] [room]", help: "Open or close the panel with emoji and stickers") { a, s in
             try await selectIfGiven(a, s)
             s[composer: a.bool("thread") ? .thread : .room].isPickingImage = a.bool("open")
             return [:]
@@ -409,7 +414,8 @@ enum DebugCommands {
             // Queue the release first: a text field handles the press in a
             // loop of its own, which only returns once it finds the release.
             NSApplication.shared.postEvent(try event(.leftMouseUp), atStart: false)
-            window.sendEvent(try event(.leftMouseDown))
+            // Through the application, which also tells event monitors.
+            NSApplication.shared.sendEvent(try event(.leftMouseDown))
             try await Task.sleep(for: .milliseconds(100))
             return [:]
         },

@@ -21,7 +21,7 @@ mod voice;
 
 pub use client::ParlotteClient;
 pub use devices::{DeviceInfo, SignOutAuth, SignOutOutcome};
-pub use emoji::{all_emoji, EmojiEntry};
+pub use emoji::{all_emoji, EmojiEntry, EmojiGroup};
 pub use error::ParlotteError;
 pub use image_packs::{ImagePack, PackImage};
 pub use message::{

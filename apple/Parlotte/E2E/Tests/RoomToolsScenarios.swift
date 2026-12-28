@@ -431,6 +431,29 @@ struct RoomToolsScenarios {
             try await alice.cmd("send_sticker", ["name": "wave", "thread": true])
             try await bob.wait("thread.messages.1.messageType", "eq", "sticker")
             try #require(try await bob.int("messages.#") == 2)
+
+            // Standard ones too. The panel goes away with a click elsewhere:
+            // on a message's text, the room's title, the composer, and on the
+            // button that opens it.
+            try await alice.cmd("thread", ["close": true])
+            try await alice.cmd("resize_window", ["width": 1000, "height": 700])
+            for (x, y) in [(380, 588), (340, 26), (500, 670), (938, 670)] {
+                try await alice.cmd("click", ["x": 938, "y": 670])
+                try await alice.wait("composer.isPickingImage", "eq", true)
+                try await alice.cmd("click", ["x": 850, "y": 330])
+                try #require(try await alice.bool("composer.isPickingImage") == true)
+                try await alice.cmd("click", ["x": x, "y": y])
+                try await alice.wait("composer.isPickingImage", "eq", false)
+            }
+            // Clicking the composer is enough to go on writing.
+            try await alice.cmd("click", ["x": 938, "y": 670])
+            try await alice.wait("composer.isPickingImage", "eq", true)
+            try await alice.cmd("click", ["x": 500, "y": 670])
+            try await alice.cmd("key", ["key": "party "])
+            try await alice.wait("composer.text", "eq", "party ")
+            try await alice.cmd("insert_emoji", ["name": "tada"])
+            try await alice.cmd("composer", ["action": "send"])
+            try await bob.wait("messages.-1.body", "eq", "party 🎉")
         }
     }
 

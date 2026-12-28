@@ -1,11 +1,11 @@
 import ParlotteSDK
 
 /// Finds emoji by their shortcode.
-enum EmojiSearch {
-    struct Match: Equatable, Sendable {
-        let emoji: String
+public enum EmojiSearch {
+    public struct Match: Equatable, Sendable {
+        public let emoji: String
         /// The one that matched, without the colons.
-        let shortcode: String
+        public let shortcode: String
     }
 
     /// Read once, when first needed.
@@ -14,12 +14,26 @@ enum EmojiSearch {
         all.flatMap { entry in entry.shortcodes.map { ($0, entry.emoji) } }, uniquingKeysWith: { first, _ in first }
     )
 
+    /// All of them, by their usual shortcode.
+    public static let groups: [(group: EmojiGroup, emoji: [Match])] = {
+        var groups: [(group: EmojiGroup, emoji: [Match])] = []
+        for entry in all {
+            if groups.last?.group != entry.group { groups.append((entry.group, [])) }
+            groups[groups.count - 1].emoji.append(Match(emoji: entry.emoji, shortcode: entry.shortcodes[0]))
+        }
+        return groups
+    }()
+
+    public static func match(_ shortcode: String) -> Match? {
+        emoji(for: shortcode).map { Match(emoji: $0, shortcode: shortcode) }
+    }
+
     static func emoji(for shortcode: String) -> String? { byShortcode[shortcode.lowercased()] }
 
     /// Best first: the shortcode itself, then those that start with `term`,
     /// then with a word that does, then those that have it anywhere (which
     /// means nothing for just two letters).
-    static func matches(for term: String, limit: Int) -> [Match] {
+    public static func matches(for term: String, limit: Int) -> [Match] {
         let term = term.lowercased()
         var ranked: [[Match]] = [[], [], [], []]
         for entry in all {

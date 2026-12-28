@@ -216,6 +216,7 @@ enum DebugJSON {
     static func composer(_ s: AppState, in place: ComposerPlace = .room) -> [String: Any] {
         [
             "text": s[composer: place].text,
+            "isPickingImage": s[composer: place].isPickingImage,
             "suggestions": s.composerSuggestions(in: place).map(\.id),
             "highlighted": opt(s.highlightedSuggestion(in: place)?.id),
             "problem": opt(s[composer: place].problem ?? s.problem),

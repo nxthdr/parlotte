@@ -76,6 +76,21 @@ struct CustomEmojiTests {
         #expect(appState.composerSuggestions().isEmpty)
     }
 
+    @Test("Standard emoji are there without any pack, each once, and go in as they are")
+    func standard() async {
+        #expect(EmojiSearch.groups.count == 9 && EmojiSearch.groups.first?.emoji.first?.emoji == "😀")
+        let all = EmojiSearch.groups.flatMap(\.emoji).map(\.emoji)
+        #expect(all.count > 1000 && Set(all).count == all.count)
+        // Reactions with the same emoji from another app only add up if it's
+        // written the same way.
+        #expect(["+1", "heart", "x"].map { EmojiSearch.match($0)?.emoji } == ["👍", "\u{2764}\u{fe0f}", "❌"])
+        appState.selectedRoomId = room
+        appState.composer.text = "hi "
+        appState.insert("🎉")
+        appState.insert("🎉")
+        #expect(appState.composer.text == "hi 🎉🎉" && appState.composerSuggestions().isEmpty)
+    }
+
     @Test("Each room has its own; a late answer goes to its room, and logging out forgets them")
     func rooms() async {
         await open(room)

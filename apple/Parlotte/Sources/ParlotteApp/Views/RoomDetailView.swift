@@ -806,42 +806,6 @@ private struct ReactionBar: View {
     }
 }
 
-private struct ReactionPicker: View {
-    @Environment(AppState.self) private var appState
-    let onPick: (String) -> Void
-
-    private let commonEmoji = [
-        "\u{1f44d}", "\u{1f44e}", "\u{2764}\u{fe0f}", "\u{1f602}",
-        "\u{1f60d}", "\u{1f914}", "\u{1f389}", "\u{1f44f}",
-        "\u{1f525}", "\u{1f440}", "\u{2705}", "\u{274c}",
-    ]
-
-    var body: some View {
-        var seen = Set<String>()
-        let custom = appState.customEmoji.map(\.url).filter { seen.insert($0).inserted }
-        VStack(spacing: Spacing.sm) {
-            grid(commonEmoji) { Text($0).font(.title2) }
-            if !custom.isEmpty {
-                Divider()
-                ScrollView {
-                    grid(custom) { RemoteImageView(source: $0, size: .emoji, width: 26) }
-                }
-                .frame(maxHeight: 124)
-            }
-        }
-        .padding(8)
-    }
-
-    private func grid(_ keys: [String], label: @escaping (String) -> some View) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(36)), count: 4), spacing: 4) {
-            ForEach(keys, id: \.self) { key in
-                Button { onPick(key) } label: { label(key) }
-                    .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
 // MARK: - Deterministic avatar color
 
 private func deterministicColor(for identifier: String) -> Color {
