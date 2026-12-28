@@ -32,13 +32,21 @@ extension AppState {
     }
 
     /// Bring a message of the open room into view, however old it is. Returns
-    /// whether it was found.
+    /// whether it was found. `place`: where a message in both is to be shown.
     @discardableResult
-    public func jumpToMessage(eventId: String) async -> Bool {
+    public func jumpToMessage(eventId: String, from place: ComposerPlace = .room) async -> Bool {
         guard selectedRoomId != nil, !eventId.isEmpty else { return false }
+        if place == .thread, hasInThread(eventId) {
+            scrollThread(to: eventId)
+            return true
+        }
         // While another jump is loading, only a new one overtakes it.
         if pendingTimeline == nil, visibleMessages.contains(where: { $0.eventId == eventId }) {
             scroll(to: eventId)
+            return true
+        }
+        if hasInThread(eventId) {
+            scrollThread(to: eventId)
             return true
         }
         return await openTimeline(at: eventId, place: .event(eventId))
@@ -103,8 +111,14 @@ extension AppState {
         let handler = makeTimelineHandler(roomId: roomId)
         pendingTimeline = PendingTimeline(id: handler.timelineId, place: place)
         do {
-            try await client.startTimelineAt(roomId: roomId, eventId: eventId, listener: handler)
-            return true
+            guard let thread = try await client.startTimelineAt(
+                roomId: roomId, eventId: eventId, listener: handler
+            ) else { return true }
+            // It's in a thread, so the room stays where it is.
+            guard pendingTimeline?.id == handler.timelineId else { return false }
+            pendingTimeline = nil
+            await openThread(rootEventId: thread, showing: eventId)
+            return hasInThread(eventId)
         } catch {
             // Otherwise the user has gone elsewhere since.
             if pendingTimeline?.id == handler.timelineId {
@@ -143,6 +157,7 @@ extension AppState {
 
     private func scroll(to eventId: String) {
         let target = JumpTarget(eventId: eventId)
+        if isThreadCoveringRoom { closeThread() }
         scrollTarget = target
         highlightedEventId = eventId
         Task {

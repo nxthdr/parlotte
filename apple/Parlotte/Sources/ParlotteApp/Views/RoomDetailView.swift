@@ -9,7 +9,6 @@ struct RoomDetailView: View {
     @State private var showMembers = false
     @State private var showSettings = false
     @State private var replyingTo: MessageInfo?
-    @FocusState private var isComposerFocused: Bool
 
     private var selectedRoom: some View {
         let room = appState.rooms.first { $0.id == appState.selectedRoomId }
@@ -145,7 +144,7 @@ struct RoomDetailView: View {
                     if appState.isJumping { JumpingIndicator() }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    ComposerSuggestions()
+                    ComposerSuggestions(place: .room)
                         .padding(.horizontal, Spacing.md)
                 }
                 // Over the typing indicator, next to the composer.
@@ -167,126 +166,7 @@ struct RoomDetailView: View {
             .frame(height: 15)
             .animation(.easeInOut(duration: 0.15), value: appState.currentRoomTypingUsers.isEmpty)
 
-            // Compose area
-            VStack(spacing: 0) {
-                if let reply = replyingTo {
-                    HStack(spacing: Spacing.sm) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(AppColor.accent)
-                            .frame(width: 3, height: 28)
-
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(reply.sender)
-                                .font(.caption)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(AppColor.accent)
-                            Text(reply.body)
-                                .font(.caption)
-                                .foregroundStyle(AppColor.textSecondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer()
-
-                        Button {
-                            replyingTo = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(AppColor.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.sm)
-                }
-
-                if let problem = appState.composer.problem ?? appState.problem {
-                    Label(problem, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Spacing.lg)
-                        .padding(.top, Spacing.xs)
-                }
-
-                HStack(alignment: .bottom, spacing: Spacing.sm) {
-                    Button { attachFile() } label: {
-                        Image(systemName: "paperclip")
-                            .font(.body)
-                            .foregroundStyle(AppColor.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Attach file")
-
-                    let roomName = appState.rooms.first { $0.id == appState.selectedRoomId }?.displayName ?? "..."
-                    TextField("Message \(roomName)", text: composerText, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.messageBody)
-                        .lineLimit(1...8)
-                        .focused($isComposerFocused)
-                        // Wait a moment: focus set while the quick switcher is
-                        // still closing, or before this field is on screen
-                        // (the room just opened), is lost.
-                        .task(id: appState.wantsComposerFocus) {
-                            guard appState.wantsComposerFocus,
-                                  (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-                            isComposerFocused = true
-                            appState.wantsComposerFocus = false
-                        }
-                        .onSubmit {
-                            if appState.completeSuggestion() {
-                                isComposerFocused = true
-                            } else {
-                                send()
-                            }
-                        }
-                        .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
-                            guard let suggestion = appState.highlightedSuggestion else { return .ignored }
-                            switch press.key {
-                            case .upArrow: appState.moveSuggestionHighlight(by: -1)
-                            case .downArrow: appState.moveSuggestionHighlight(by: 1)
-                            case .tab: appState.pickSuggestion(suggestion)
-                            default: appState.dismissSuggestions()
-                            }
-                            return .handled
-                        }
-                        .task(id: appState.isTypingMention) {
-                            if appState.isTypingMention { await appState.loadMentionCandidates() }
-                        }
-                        .onChange(of: appState.composer.text) { oldValue, newValue in
-                            appState.finishShortcode()
-                            let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            if wasEmpty && !isEmpty {
-                                Task { await appState.sendTypingNotice(isTyping: true) }
-                            } else if !wasEmpty && isEmpty {
-                                Task { await appState.sendTypingNotice(isTyping: false) }
-                            }
-                        }
-
-                    let canSend = !appState.composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button { send() } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(canSend ? AppColor.accent : AppColor.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                }
-                .padding(.horizontal, Spacing.md)
-                .padding(.vertical, Spacing.sm)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.lg)
-                        .fill(AppColor.surfaceRaised)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.lg)
-                        .strokeBorder(AppColor.border, lineWidth: 1)
-                )
-                .padding(.horizontal, Spacing.md)
-                .padding(.bottom, Spacing.md)
-                .padding(.top, Spacing.sm)
-            }
+            ComposerView(place: .room, replyingTo: $replyingTo)
         }
         .sheet(isPresented: $showMembers) {
             if let roomId = appState.selectedRoomId {
@@ -384,56 +264,7 @@ struct RoomDetailView: View {
                     .frame(height: 40)
                 }
 
-                ForEach(Array(visible.enumerated()), id: \.element.itemId) { index, message in
-                    if index == 0 {
-                        dateSeparator(message)
-                    } else {
-                        let prevDate = Self.calendarDay(visible[index - 1].timestampMs)
-                        let thisDate = Self.calendarDay(message.timestampMs)
-                        if prevDate != thisDate {
-                            dateSeparator(message)
-                        }
-                    }
-
-                    let isGrouped: Bool = {
-                        guard index > 0, index - 1 < visible.count else { return false }
-                        let prev = visible[index - 1]
-                        guard prev.sender == message.sender else { return false }
-                        // Group if within 5 minutes
-                        let gap = message.timestampMs > prev.timestampMs
-                            ? message.timestampMs - prev.timestampMs
-                            : 0
-                        if gap > 5 * 60 * 1000 { return false }
-                        // Don't group across day boundaries
-                        let prevDay = Self.calendarDay(prev.timestampMs)
-                        let thisDay = Self.calendarDay(message.timestampMs)
-                        return prevDay == thisDay
-                    }()
-
-                    BuiltWhenNear(message: message) {
-                        MessageBubble(
-                            message: message,
-                            isOwnMessage: message.sender == appState.loggedInUserId,
-                            isGrouped: isGrouped,
-                            repliedMessage: message.repliedToEventId.flatMap { replyId in
-                                visible.first { $0.eventId == replyId }
-                            },
-                            onReply: {
-                                replyingTo = message
-                            },
-                            onEdit: { newBody in
-                                Task { await appState.editMessage(eventId: message.eventId, newBody: newBody) }
-                            },
-                            onDelete: {
-                                Task { await appState.deleteMessage(eventId: message.eventId) }
-                            },
-                            onReact: { key in
-                                Task { await appState.toggleReaction(eventId: message.eventId, key: key) }
-                            }
-                        )
-                    }
-                    .messageRow(id: message.itemId)
-                }
+                MessageRows(messages: visible, place: .room) { replyingTo = $0 }
 
                 // Empty conversation state
                 if visible.isEmpty && !appState.hasMoreMessages {
@@ -459,108 +290,6 @@ struct RoomDetailView: View {
             .padding(.bottom, Spacing.xs)
         }
         .id(appState.timelineId)
-    }
-
-    private func dateSeparator(_ message: MessageInfo) -> some View {
-        DateSeparator(timestamp: message.timestampMs) {
-            appState.jumpDate = Date(timeIntervalSince1970: Double(message.timestampMs) / 1000)
-        }
-    }
-
-    private func send() {
-        if appState.sendComposer(replyingTo: replyingTo?.eventId) != nil {
-            replyingTo = nil
-        } else {
-            // Return selected the whole text, which the next key would erase.
-            Task {
-                let window = NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first
-                (window?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
-            }
-        }
-    }
-
-    private var composerText: Binding<String> {
-        Binding(get: { appState.composer.text }, set: { appState.composer.text = $0 })
-    }
-
-    private func attachFile() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowedContentTypes = [.image, .pdf, .data]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await appState.sendAttachment(fileURL: url) }
-    }
-}
-
-/// What the "@name", ":emoji" or "/command" being typed could be.
-private struct ComposerSuggestions: View {
-    @Environment(AppState.self) private var appState
-
-    var body: some View {
-        let suggestions = appState.composerSuggestions
-        let highlightedId = appState.composer.highlighted(in: suggestions)?.id
-        if !suggestions.isEmpty {
-            VStack(spacing: Spacing.xxs) {
-                ForEach(suggestions) { suggestion in
-                    let isHighlighted = suggestion.id == highlightedId
-                    Button { pick(suggestion) } label: { row(suggestion, isHighlighted: isHighlighted) }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
-                }
-            }
-            .padding(Spacing.xs)
-            .frame(width: 340)
-            .background(AppColor.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.lg))
-            .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(AppColor.border))
-            .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-        }
-    }
-
-    private func pick(_ suggestion: Composer.Suggestion) {
-        appState.pickSuggestion(suggestion)
-        appState.wantsComposerFocus = true
-    }
-
-    private func row(_ suggestion: Composer.Suggestion, isHighlighted: Bool) -> some View {
-        HStack(spacing: Spacing.sm) {
-            switch suggestion {
-            case .member(let member):
-                MemberAvatar(userId: member.userId, size: 22)
-                text(member.shownName, detail: member.userId)
-            case .emoji(let emoji, let shortcode):
-                Text(emoji)
-                    .font(.system(size: 17))
-                    .frame(width: 22)
-                text(":\(shortcode):")
-            case .command(let command):
-                text(command.usage, detail: command.summary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Spacing.sm)
-        .frame(height: 32)
-        .background(
-            isHighlighted ? AppColor.accent.opacity(0.2) : .clear,
-            in: RoundedRectangle(cornerRadius: Radius.sm)
-        )
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private func text(_ title: String, detail: String? = nil) -> some View {
-        Text(title)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(AppColor.textPrimary)
-            .lineLimit(1)
-        if let detail {
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(AppColor.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
     }
 }
 
@@ -626,6 +355,8 @@ struct MessageBubble: View {
     let isOwnMessage: Bool
     let isGrouped: Bool
     let repliedMessage: MessageInfo?
+    /// Where it's shown: the message that starts a thread is in both.
+    let place: ComposerPlace
     let onReply: () -> Void
     let onEdit: (String) -> Void
     let onDelete: () -> Void
@@ -722,6 +453,7 @@ struct MessageBubble: View {
                             .textFieldStyle(.plain)
                             .font(.messageBody)
                             .lineLimit(1...5)
+                            .onExitCommand { isEditing = false }
                             .onSubmit {
                                 let text = editText
                                 isEditing = false
@@ -759,15 +491,19 @@ struct MessageBubble: View {
                         onShowDetails: { appState.detailsEventId = message.eventId }
                     )
                 }
+
+                if place == .room, let thread = message.thread {
+                    ThreadSummaryButton(thread: thread) { openThread() }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.trailing, Layout.receiptGutter)
+            .padding(.trailing, place == .room ? Layout.receiptGutter : 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottomTrailing) {
             // In an older part of the room, they've all read further than this.
-            if !message.readBy.isEmpty, !appState.isShowingHistory {
+            if place == .room, !message.readBy.isEmpty, !appState.isShowingHistory {
                 ReadReceiptsView(readBy: message.readBy) { appState.detailsEventId = message.eventId }
             }
         }
@@ -780,7 +516,7 @@ struct MessageBubble: View {
         )
         .background(JumpHighlight(eventId: message.eventId))
         .overlay(alignment: .topTrailing) {
-            if (isHovered || showReactionPicker) && !isEditing {
+            if (isHovered || showReactionPicker) && !isEditing && message.messageType != "deleted" {
                 actionToolbar
                     .padding(.trailing, Spacing.md)
                     .offset(y: -Spacing.sm)
@@ -813,9 +549,13 @@ struct MessageBubble: View {
         }
     }
 
+    private func openThread() {
+        Task { await appState.openThread(rootEventId: message.eventId) }
+    }
+
     private func jumpToRepliedMessage() {
         guard let eventId = message.repliedToEventId else { return }
-        Task { await appState.jumpToMessage(eventId: eventId) }
+        Task { await appState.jumpToMessage(eventId: eventId, from: place) }
     }
 
     private func report(andIgnore: Bool) {
@@ -837,6 +577,15 @@ struct MessageBubble: View {
             }
             .buttonStyle(.plain)
             .help("Reply")
+
+            if place == .room, !message.eventId.isEmpty {
+                Button { openThread() } label: {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help("Reply in thread")
+            }
 
             Button { showReactionPicker = true } label: {
                 Image(systemName: "face.smiling")
@@ -924,6 +673,10 @@ struct MessageBubble: View {
         case "location":
             Label(message.body, systemImage: "location")
                 .foregroundStyle(.secondary)
+        case "deleted":
+            Text(message.body)
+                .italic()
+                .foregroundStyle(AppColor.textTertiary)
         case "emote":
             if let attributed {
                 Text("* \(senderName) ") + Text(attributed)
@@ -958,7 +711,7 @@ struct MessageBubble: View {
 
 // MARK: - Date Separator
 
-private struct DateSeparator: View {
+struct DateSeparator: View {
     let timestamp: UInt64
     let pickDate: () -> Void
 
@@ -1069,15 +822,6 @@ private struct ReactionPicker: View {
             }
         }
         .padding(8)
-    }
-}
-
-// MARK: - Helpers
-
-extension RoomDetailView {
-    static func calendarDay(_ timestampMs: UInt64) -> DateComponents {
-        let date = Date(timeIntervalSince1970: Double(timestampMs) / 1000.0)
-        return Calendar.current.dateComponents([.year, .month, .day], from: date)
     }
 }
 

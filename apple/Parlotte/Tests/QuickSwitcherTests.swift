@@ -111,7 +111,7 @@ struct AppStateQuickSwitcherTests {
         appState.openHighlightedRoom()
         #expect(appState.selectedRoomId == "!B")
         #expect(appState.quickSwitcher == nil)
-        #expect(appState.wantsComposerFocus)
+        #expect(appState.composerToFocus == .room)
     }
 
     @Test("Return without a match keeps the panel open")
@@ -142,7 +142,7 @@ struct AppStateQuickSwitcherTests {
         appState.toggleQuickSwitcher()
         await appState.logout()
         #expect(appState.quickSwitcher == nil)
-        #expect(!appState.wantsComposerFocus)
+        #expect(appState.composerToFocus == nil)
         appState.toggleQuickSwitcher()
         #expect(appState.quickSwitcher == nil)
     }

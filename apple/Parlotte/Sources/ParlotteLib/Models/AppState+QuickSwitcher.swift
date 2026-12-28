@@ -17,7 +17,7 @@ extension AppState {
     public func closeQuickSwitcher() {
         quickSwitcher = nil
         // The keyboard goes back to writing.
-        wantsComposerFocus = selectedRoomId != nil
+        composerToFocus = selectedRoomId == nil ? nil : .room
     }
 
     public func moveQuickSwitcherHighlight(by offset: Int) {

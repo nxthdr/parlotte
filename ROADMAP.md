@@ -31,7 +31,7 @@ in the code, CLAUDE.md and git history.
 - [x] Rich text rendering
 - [x] Images and files (send, display, download)
 - [ ] Voice messages
-- [ ] Threads
+- [x] Threads
 - [x] Pinned messages
 - [x] Message search
 - [x] URL previews (opt-in)

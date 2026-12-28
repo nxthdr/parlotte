@@ -18,7 +18,7 @@ public struct MessageDetails {
 
     public let message: MessageInfo
     public let reactions: [Reaction]
-    /// Nil in an older part of the room, which doesn't follow new messages:
+    /// Nil for a reply in a thread, and in an older part of the room, which doesn't follow new messages:
     /// receipts say up to where someone has read, so theirs may be on one of
     /// those.
     public let readers: [Reader]?
@@ -56,9 +56,16 @@ public struct MessageDetails {
 extension AppState {
     /// The details of the message they're open for, kept up to date.
     public var messageDetails: MessageDetails? {
-        guard let detailsEventId, let index = messages.firstIndex(where: { $0.eventId == detailsEventId }) else { return nil }
-        return MessageDetails(
-            messages[index...], isComplete: !isShowingHistory, ownUserId: loggedInUserId, hidden: ignoredUsers
-        )
+        guard let detailsEventId else { return nil }
+        func details(in messages: [MessageInfo], isComplete: Bool) -> MessageDetails? {
+            guard let index = messages.firstIndex(where: { $0.eventId == detailsEventId }) else { return nil }
+            return MessageDetails(
+                messages[index...], isComplete: isComplete, ownUserId: loggedInUserId, hidden: ignoredUsers
+            )
+        }
+        // Who has read a reply in a thread isn't known: apps differ in how
+        // they tell.
+        return details(in: messages, isComplete: !isShowingHistory)
+            ?? details(in: thread?.loaded ?? [], isComplete: false)
     }
 }

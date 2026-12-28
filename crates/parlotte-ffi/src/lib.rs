@@ -253,6 +253,18 @@ pub struct MessageInfo {
     /// The people for whom this is the latest message they've read.
     #[uniffi(default = [])]
     pub read_by: Vec<ReadReceipt>,
+    /// The replies to this message in a thread of its own.
+    #[uniffi(default = None)]
+    pub thread: Option<ThreadInfo>,
+}
+
+/// What a message shows of the thread it started.
+#[derive(uniffi::Record)]
+pub struct ThreadInfo {
+    pub reply_count: u32,
+    /// Who wrote the latest reply, and what; if it's known.
+    pub latest_sender: Option<String>,
+    pub latest_body: Option<String>,
 }
 
 impl From<CoreMessageInfo> for MessageInfo {
@@ -282,6 +294,11 @@ impl From<CoreMessageInfo> for MessageInfo {
                     timestamp_ms: r.timestamp_ms,
                 })
                 .collect(),
+            thread: m.thread.map(|t| ThreadInfo {
+                reply_count: t.reply_count,
+                latest_sender: t.latest_sender,
+                latest_body: t.latest_body,
+            }),
         }
     }
 }
@@ -905,18 +922,26 @@ impl ParlotteClientFFI {
         Ok(self.inner.send_typing_notice(&room_id, is_typing)?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn send_attachment(
         &self,
         room_id: String,
+        thread: Option<String>,
         filename: String,
         mime_type: String,
         data: Vec<u8>,
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<String, ParlotteError> {
-        Ok(self
-            .inner
-            .send_attachment(&room_id, &filename, &mime_type, data, width, height)?)
+        Ok(self.inner.send_attachment(
+            &room_id,
+            thread.as_deref(),
+            &filename,
+            &mime_type,
+            data,
+            width,
+            height,
+        )?)
     }
 
     pub fn download_media(&self, mxc_uri: String) -> Result<Vec<u8>, ParlotteError> {
@@ -1105,9 +1130,38 @@ impl ParlotteClientFFI {
         room_id: String,
         event_id: String,
         listener: Box<dyn ParlotteTimelineListener>,
-    ) -> Result<(), ParlotteError> {
+    ) -> Result<Option<String>, ParlotteError> {
         let bridge = Arc::new(TimelineListenerBridge { inner: listener });
         Ok(self.inner.start_timeline_at(&room_id, &event_id, bridge)?)
+    }
+
+    pub fn start_thread(
+        &self,
+        room_id: String,
+        root_event_id: String,
+        listener: Box<dyn ParlotteTimelineListener>,
+    ) -> Result<(), ParlotteError> {
+        let bridge = Arc::new(TimelineListenerBridge { inner: listener });
+        Ok(self.inner.start_thread(&room_id, &root_event_id, bridge)?)
+    }
+
+    pub fn stop_thread(&self) {
+        self.inner.stop_thread();
+    }
+
+    pub fn paginate_thread_back(
+        &self,
+        room_id: String,
+        root_event_id: String,
+        num_events: u16,
+    ) -> Result<bool, ParlotteError> {
+        Ok(self
+            .inner
+            .paginate_thread_back(&room_id, &root_event_id, num_events)?)
+    }
+
+    pub fn latest_message_id(&self, room_id: String) -> Result<Option<String>, ParlotteError> {
+        Ok(self.inner.latest_message_id(&room_id)?)
     }
 
     pub fn paginate_timeline_forward(
@@ -1155,37 +1209,52 @@ impl ParlotteClientFFI {
     pub fn timeline_send_message(
         &self,
         room_id: String,
+        thread: Option<String>,
         body: String,
         is_emote: bool,
         mentions: Vec<String>,
     ) -> Result<(), ParlotteError> {
-        Ok(self
-            .inner
-            .timeline_send_message(&room_id, &body, is_emote, &mentions)?)
+        Ok(self.inner.timeline_send_message(
+            &room_id,
+            thread.as_deref(),
+            &body,
+            is_emote,
+            &mentions,
+        )?)
     }
 
     pub fn timeline_send_reply(
         &self,
         room_id: String,
+        thread: Option<String>,
         in_reply_to: String,
         body: String,
         is_emote: bool,
         mentions: Vec<String>,
     ) -> Result<(), ParlotteError> {
-        Ok(self
-            .inner
-            .timeline_send_reply(&room_id, &in_reply_to, &body, is_emote, &mentions)?)
+        Ok(self.inner.timeline_send_reply(
+            &room_id,
+            thread.as_deref(),
+            &in_reply_to,
+            &body,
+            is_emote,
+            &mentions,
+        )?)
     }
 
     pub fn timeline_toggle_reaction(
         &self,
         room_id: String,
+        thread: Option<String>,
         target_event_id: String,
         key: String,
     ) -> Result<(), ParlotteError> {
-        Ok(self
-            .inner
-            .timeline_toggle_reaction(&room_id, &target_event_id, &key)?)
+        Ok(self.inner.timeline_toggle_reaction(
+            &room_id,
+            thread.as_deref(),
+            &target_event_id,
+            &key,
+        )?)
     }
 
     pub fn recovery_state(&self) -> RecoveryState {

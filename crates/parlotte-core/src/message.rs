@@ -61,6 +61,18 @@ pub struct MessageInfo {
     /// The people for whom this is the latest message they've read, apart from
     /// the user and the message's sender. Only known in a timeline.
     pub read_by: Vec<ReadReceipt>,
+    /// The replies to this message in a thread of its own. Only known in a
+    /// timeline, which leaves those replies out.
+    pub thread: Option<ThreadInfo>,
+}
+
+/// What a message shows of the thread it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadInfo {
+    pub reply_count: u32,
+    /// Who wrote the latest reply, and what; if it's known.
+    pub latest_sender: Option<String>,
+    pub latest_body: Option<String>,
 }
 
 /// The event found closest to a point in time.

@@ -39,7 +39,7 @@ public protocol MatrixClientProtocol: Sendable {
     func sendReadReceipt(roomId: String, eventId: String) async throws
     func sendTypingNotice(roomId: String, isTyping: Bool) async throws
     @discardableResult
-    func sendAttachment(roomId: String, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String
+    func sendAttachment(roomId: String, thread: String?, filename: String, mimeType: String, data: Data, width: UInt32?, height: UInt32?) async throws -> String
     func downloadMedia(mxcUri: String) async throws -> Data
     /// Ask the homeserver about a link in a room; nil if there is nothing to
     /// show. Refused in encrypted rooms.
@@ -75,15 +75,24 @@ public protocol MatrixClientProtocol: Sendable {
     func isTimelineActive(roomId: String) -> Bool
     @discardableResult
     func paginateTimelineBack(roomId: String, numEvents: UInt16) async throws -> Bool
-    func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws
+    /// If the event is in a thread, nothing changes, and the ID of the thread's
+    /// first message is returned.
+    func startTimelineAt(roomId: String, eventId: String, listener: ParlotteTimelineListener) async throws -> String?
+    /// Follow the thread that starts with a message, next to the open room.
+    func startThread(roomId: String, rootEventId: String, listener: ParlotteTimelineListener) async throws
+    func stopThread() async
+    /// Returns whether the thread's first message is loaded.
+    func paginateThreadBack(roomId: String, rootEventId: String, numEvents: UInt16) async throws -> Bool
+    /// The newest message known in a room, threads included.
+    func latestMessageId(roomId: String) async throws -> String?
     func paginateTimelineForward(roomId: String, numEvents: UInt16) async throws -> Bool
     func startPinnedTimeline(roomId: String, listener: ParlotteTimelineListener) async throws
     func setMessagePinned(roomId: String, eventId: String, pinned: Bool) async throws
     func canPinMessages(roomId: String) async throws -> Bool
     func eventAtTime(roomId: String, timestampMs: UInt64) async throws -> EventAtTime?
-    func timelineSendMessage(roomId: String, body: String, isEmote: Bool, mentions: [String]) async throws
-    func timelineSendReply(roomId: String, inReplyTo: String, body: String, isEmote: Bool, mentions: [String]) async throws
-    func timelineToggleReaction(roomId: String, targetEventId: String, key: String) async throws
+    func timelineSendMessage(roomId: String, thread: String?, body: String, isEmote: Bool, mentions: [String]) async throws
+    func timelineSendReply(roomId: String, thread: String?, inReplyTo: String, body: String, isEmote: Bool, mentions: [String]) async throws
+    func timelineToggleReaction(roomId: String, thread: String?, targetEventId: String, key: String) async throws
     func recoveryState() async -> RecoveryState
     func enableRecovery(passphrase: String?) async throws -> String
     func disableRecovery() async throws

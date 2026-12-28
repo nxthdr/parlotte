@@ -157,10 +157,26 @@ public final class AppState {
     public var rooms: [RoomInfo] = []
     /// The Cmd+K panel; nil when closed.
     public var quickSwitcher: QuickSwitcher?
-    /// Asks the open room's composer to take the keyboard; it resets this.
-    public var wantsComposerFocus = false
+    /// Asks this composer to take the keyboard; it resets this.
+    public var composerToFocus: ComposerPlace?
     /// The open room's composer; emptied when another room opens.
     public var composer = Composer()
+    /// The thread open next to the room; see AppState+Threads.swift.
+    public internal(set) var thread: OpenThread? {
+        didSet {
+            guard thread?.id != oldValue?.id else { return }
+            if let oldValue { threadDrafts[oldValue.rootEventId] = threadComposer.text.isEmpty ? nil : threadComposer }
+            threadComposer = thread.flatMap { threadDrafts[$0.rootEventId] } ?? Composer()
+        }
+    }
+    /// Not part of the thread: its messages would be redrawn with each key.
+    var threadComposer = Composer()
+    /// What was left unsent in the room's other threads, by their first message.
+    private var threadDrafts: [String: Composer] = [:]
+    /// Whether the window is too narrow to show both.
+    public var isThreadCoveringRoom = false
+    /// Ends the last thread that was closed; another one opens after it.
+    var closingThread: Task<Void, Never>?
     public var selectedRoomId: String? {
         didSet {
             // Cancel typing indicator for the room we're leaving
@@ -182,6 +198,9 @@ public final class AppState {
             pins = PinnedMessages()
             detailsEventId = nil
             search = nil
+            thread = nil
+            threadDrafts = [:]
+            lastThreadReceiptEventId = nil
             problem = nil
             isConfirmingLeave = false
             composer = Composer()
@@ -200,6 +219,7 @@ public final class AppState {
                 timelineId = startTimeline(roomId: roomId)
                 roomRefreshTask = Task {
                     await refreshMemberProfiles()
+                    if selectedRoomId == roomId { await acknowledgeThreadReplies() }
                 }
                 refreshPins()
             }
@@ -252,7 +272,9 @@ public final class AppState {
 
     /// Event ID of the message we last sent a read receipt for, so a stream of
     /// timeline snapshots doesn't fire a receipt on every redraw.
-    private var lastReceiptEventId: String?
+    var lastReceiptEventId: String?
+    /// Like it, for the newest reply in a thread.
+    var lastThreadReceiptEventId: String?
     private var lastTimelineId = 0
 
     /// The message search, while it's open; see AppState+Search.swift.
@@ -683,7 +705,7 @@ public final class AppState {
         previousNotificationModes = [:]
         pendingNotificationModes = [:]
         quickSwitcher = nil
-        wantsComposerFocus = false
+        composerToFocus = nil
     }
 
     public func logout() async {
@@ -746,6 +768,7 @@ public final class AppState {
             refreshPins()
 
             await dispatchNotifications(for: candidates)
+            if hasNewMessages { Task { await acknowledgeThreadReplies() } }
 
             return hasNewMessages
         } catch {
@@ -909,7 +932,7 @@ public final class AppState {
     /// Send a file attachment. Shows an optimistic placeholder while the upload
     /// completes; the placeholder is replaced by the real event on the next sync,
     /// or removed if the upload fails.
-    public func sendAttachment(fileURL: URL) async {
+    public func sendAttachment(fileURL: URL, inThread thread: String? = nil) async {
         guard let client, let roomId = selectedRoomId else { return }
 
         let data: Data
@@ -920,7 +943,7 @@ public final class AppState {
             return
         }
 
-        returnToLatest()
+        if thread == nil { returnToLatest() }
         let filename = fileURL.lastPathComponent
         let mimeType = Self.detectMimeType(for: fileURL)
         let isImage = mimeType.hasPrefix("image/")
@@ -938,6 +961,7 @@ public final class AppState {
         do {
             _ = try await client.sendAttachment(
                 roomId: roomId,
+                thread: thread,
                 filename: filename,
                 mimeType: mimeType,
                 data: data,
@@ -974,16 +998,18 @@ public final class AppState {
         return "application/octet-stream"
     }
 
-    public func sendMessage(body: String, isEmote: Bool = false, mentions: [String] = []) async {
+    public func sendMessage(
+        body: String, isEmote: Bool = false, mentions: [String] = [], inThread thread: String? = nil
+    ) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        returnToLatest()
+        if thread == nil { returnToLatest() }
 
         // The timeline produces a local echo immediately and a fresh snapshot
         // follows, so we don't manage an optimistic placeholder ourselves.
         do {
-            try await client.timelineSendMessage(roomId: roomId, body: trimmed, isEmote: isEmote, mentions: mentions)
+            try await client.timelineSendMessage(roomId: roomId, thread: thread, body: trimmed, isEmote: isEmote, mentions: mentions)
         } catch {
             errorMessage = error.displayMessage
         }
@@ -1062,14 +1088,16 @@ public final class AppState {
         }
     }
 
-    public func sendReply(eventId: String, body: String, isEmote: Bool = false, mentions: [String] = []) async {
+    public func sendReply(
+        eventId: String, body: String, isEmote: Bool = false, mentions: [String] = [], inThread thread: String? = nil
+    ) async {
         guard let client, let roomId = selectedRoomId else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        returnToLatest()
+        if thread == nil { returnToLatest() }
 
         do {
-            try await client.timelineSendReply(roomId: roomId, inReplyTo: eventId, body: trimmed, isEmote: isEmote, mentions: mentions)
+            try await client.timelineSendReply(roomId: roomId, thread: thread, inReplyTo: eventId, body: trimmed, isEmote: isEmote, mentions: mentions)
         } catch {
             errorMessage = error.displayMessage
         }
@@ -1083,7 +1111,9 @@ public final class AppState {
         // A local echo has no event ID yet; reactions need a remote target.
         guard !eventId.isEmpty else { return }
         do {
-            try await client.timelineToggleReaction(roomId: roomId, targetEventId: eventId, key: key)
+            try await client.timelineToggleReaction(
+                roomId: roomId, thread: isOnlyInThread(eventId) ? thread?.rootEventId : nil, targetEventId: eventId, key: key
+            )
         } catch {
             errorMessage = error.displayMessage
         }

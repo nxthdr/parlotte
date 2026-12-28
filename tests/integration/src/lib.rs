@@ -646,6 +646,7 @@ mod tests {
         alice
             .send_attachment(
                 &room_id,
+                None,
                 "pixel.png",
                 "image/png",
                 payload.clone(),

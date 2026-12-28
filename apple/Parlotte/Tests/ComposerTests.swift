@@ -188,8 +188,8 @@ struct AppStateComposerTests {
             appState.composer.text = "@"
             await appState.loadMentionCandidates()
             // Not ourselves, although we're the admin and first in the list.
-            #expect(appState.composerSuggestions.map(\.id) == ["@bob:x.com"])
-            appState.pickSuggestion(try #require(appState.highlightedSuggestion))
+            #expect(appState.composerSuggestions().map(\.id) == ["@bob:x.com"])
+            appState.pickSuggestion(try #require(appState.highlightedSuggestion()))
             let sending = appState.sendComposer(replyingTo: reply)
             #expect(appState.composer.text.isEmpty)
             await sending?.value

@@ -8,6 +8,7 @@ use matrix_sdk::{Client, Room};
 use tokio::sync::OnceCell;
 
 use crate::error::{ParlotteError, Result};
+use crate::timeline::extract_thread_root;
 
 /// What a room notifies about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,13 +53,22 @@ pub(crate) struct UnreadCounts {
 }
 
 impl UnreadCounts {
-    pub fn of(room: &Room) -> Self {
+    pub async fn of(room: &Room, mode: RoomNotificationMode) -> Self {
         let server = room.unread_notification_counts();
+        // The SDK leaves threads out of its counts. The server's have them, but
+        // for mentions it can't read. (Only looked up if they're to be shown.)
+        let needs_threads = mode == RoomNotificationMode::MentionsOnly
+            && server.highlight_count == 0
+            && room.encryption_state().is_encrypted();
+        let in_threads = match needs_threads {
+            true => unread_thread_mentions(room).await,
+            false => 0,
+        };
         Self {
             server_notifications: server.notification_count,
             server_mentions: server.highlight_count,
             local_messages: room.num_unread_messages(),
-            local_mentions: room.num_unread_mentions(),
+            local_mentions: room.num_unread_mentions() + in_threads,
         }
     }
 
@@ -76,6 +86,35 @@ impl UnreadCounts {
             }
             RoomNotificationMode::Muted => 0,
         }
+    }
+}
+
+/// Mentions of the user in threads since the last message they read or wrote.
+async fn unread_thread_mentions(room: &Room) -> u64 {
+    let Ok((cache, _handles)) = room.event_cache().await else {
+        return 0;
+    };
+    let events = cache.events().await.unwrap_or_default();
+    let read = room.read_receipts().latest_active.map(|r| r.event_id);
+    let mut mentions = 0;
+    for event in events.iter().rev() {
+        let is_read = read.is_some() && event.event_id() == read;
+        if is_read || event.sender().as_deref() == Some(room.own_user_id()) {
+            return mentions;
+        }
+        let actions = event.push_actions().unwrap_or_default();
+        if actions.iter().any(|action| action.is_highlight())
+            && extract_thread_root(event.raw()).is_some()
+        {
+            mentions += 1;
+        }
+    }
+    // What was read last isn't loaded: it's older than all of these, or else
+    // unknown.
+    if read.is_some() {
+        mentions
+    } else {
+        0
     }
 }
 

@@ -159,26 +159,38 @@ enum DebugCommands {
         },
 
         // Messages
-        "composer": Command(args: "[text] [action=up|down|pick|dismiss|focus|submit|send] [room]", help: "Drive the composer: type (replacing the text), then act on the suggestions, submit (what Return does) or send") { a, s in
+        "composer": Command(args: "[text] [action=up|down|pick|dismiss|focus|submit|send] [thread=false] [room]", help: "Drive the composer (the open thread's with thread=true): type (replacing the text), then act on the suggestions, submit (what Return does) or send") { a, s in
             try await selectIfGiven(a, s)
+            let place: ComposerPlace = a.bool("thread") ? .thread : .room
+            if place == .thread, s.thread == nil { throw DebugError.badRequest("no thread is open") }
             if let text = a.optString("text") {
-                s.composer.text = text
-                if s.isTypingMention { await s.loadMentionCandidates() }
+                s[composer: place].text = text
+                if s.isTypingMention(in: place) { await s.loadMentionCandidates(in: place) }
             }
             switch a.optString("action") {
             case nil: break
-            case "up": s.moveSuggestionHighlight(by: -1)
-            case "down": s.moveSuggestionHighlight(by: 1)
+            case "up": s.moveSuggestionHighlight(by: -1, in: place)
+            case "down": s.moveSuggestionHighlight(by: 1, in: place)
             case "pick":
-                guard let suggestion = s.highlightedSuggestion else { throw DebugError.badRequest("no suggestions") }
-                s.pickSuggestion(suggestion)
-            case "focus": s.wantsComposerFocus = true
-            case "dismiss": s.dismissSuggestions()
-            case "submit": if !s.completeSuggestion() { await s.sendComposer()?.value }
-            case "send": await s.sendComposer()?.value
+                guard let suggestion = s.highlightedSuggestion(in: place) else { throw DebugError.badRequest("no suggestions") }
+                s.pickSuggestion(suggestion, in: place)
+            case "focus": s.composerToFocus = place
+            case "dismiss": s.dismissSuggestions(in: place)
+            case "submit": if !s.completeSuggestion(in: place) { await s.sendComposer(in: place)?.value }
+            case "send": await s.sendComposer(in: place)?.value
             default: throw DebugError.badRequest("action must be up, down, pick, dismiss, focus, submit or send")
             }
-            return ["composer": DebugJSON.composer(s)]
+            return ["composer": DebugJSON.composer(s, in: place)]
+        },
+        "thread": Command(args: "event|match|index|close=true [room]", help: "Open the thread that starts with a message, or close it; write in it with composer thread=true") { a, s in
+            try await selectIfGiven(a, s)
+            if a.bool("close") {
+                s.closeThread()
+                return [:]
+            }
+            let target = try await resolveMessage(a, s)
+            await s.openThread(rootEventId: target.eventId)
+            return ["rootEventId": target.eventId]
         },
         "send_message": Command(args: "body [room]", help: "Send a text message") { a, s in
             try await selectIfGiven(a, s)
@@ -215,13 +227,13 @@ enum DebugCommands {
             try await s.toggleReaction(eventId: target.eventId, key: a.string("key"))
             return ["eventId": target.eventId]
         },
-        "send_file": Command(args: "path [room]", help: "Upload a local file as an attachment") { a, s in
+        "send_file": Command(args: "path [thread=false] [room]", help: "Upload a local file as an attachment") { a, s in
             try await selectIfGiven(a, s)
             let path = try a.string("path")
             guard FileManager.default.fileExists(atPath: path) else {
                 throw DebugError.badRequest("no such file: \(path)")
             }
-            await s.sendAttachment(fileURL: URL(fileURLWithPath: path))
+            await s.sendAttachment(fileURL: URL(fileURLWithPath: path), inThread: a.bool("thread") ? s.thread?.rootEventId : nil)
             return [:]
         },
         "load_older": Command(args: "[room]", help: "Back-paginate the open room") { a, s in
@@ -280,6 +292,7 @@ enum DebugCommands {
             let isActive = a.bool("active", default: true)
             s.isAppActiveProvider = { isActive }
             s.acknowledgeLatestMessage()
+            await s.acknowledgeThreadReplies()
             return [:]
         },
         "pin": Command(args: "event|match|index [pinned=true] [room]", help: "Pin a message, or unpin it with pinned=false") { a, s in
@@ -622,7 +635,7 @@ enum DebugCommands {
         var found: MessageInfo?
         let description = event.map { "event \($0)" } ?? match.map { "message matching \"\($0)\"" } ?? "message at index \(index!)"
         try await waitUntil(timeout: a.timeout, description) {
-            let msgs = s.messages
+            let msgs = s.messages + (s.thread?.loaded ?? []).filter { reply in s.isOnlyInThread(reply.eventId) }
             if let event { found = msgs.first { $0.eventId == event } }
             else if let match { found = msgs.last { $0.body.contains(match) } }
             else if let index {

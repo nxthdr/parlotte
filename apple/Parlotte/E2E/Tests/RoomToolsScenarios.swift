@@ -61,6 +61,12 @@ struct RoomToolsScenarios {
             try await bob.cmd("reply", ["match": "hi from alice", "body": "hi yourself"])
             try await laptop.wait("rooms.0.unreadCount", "eq", 1)
 
+            // So does a mention in a thread.
+            let first = try await bob.cmd("thread", ["match": "hi from alice"])
+            try #require(first["rootEventId"] != nil)
+            try await bob.cmd("composer", ["thread": true, "text": "\(user.userId) hello", "action": "send"])
+            try await laptop.wait("rooms.0.unreadCount", "eq", 2)
+
             // Straight back and forth: the last choice is the one that stays.
             try await laptop.cmd("set_notification_mode", ["room": busy, "mode": "muted"])
             try await laptop.cmd("set_notification_mode", ["room": busy, "mode": "all"])
@@ -275,6 +281,121 @@ struct RoomToolsScenarios {
             try #require(try await bob.strings("search.results.*.body").isEmpty)
             try await bob.cmd("search", ["action": "older"], timeout: 30)
             try await bob.wait("search.results.*.body", "eq", ["the needle"])
+        }
+    }
+
+    @Test("A thread is read and answered next to the room, which only shows how many replies it has")
+    func threads() async throws {
+        try await E2EWorld.run("threads") { w in
+            let (alice, bob) = try await w.pair()
+            let plans = try await w.sharedRoom("Plans", owner: alice, member: bob)
+            let other = try await w.sharedRoom("Other", owner: alice, member: bob)
+            try await alice.open(plans)
+            try await bob.open(plans)
+            try await bob.cmd("set_active")
+            try await alice.cmd("send_message", ["body": "Lunch on Friday?"])
+            try await alice.cmd("send_message", ["body": "And who books?"])
+            try await bob.wait("messages.*.body", "eq", ["Lunch on Friday?", "And who books?"])
+            let root = try #require(try await bob.string("messages.0.eventId"))
+
+            func write(_ text: String, in app: E2EApp) async throws {
+                try await app.cmd("composer", ["text": text, "thread": true, "action": "submit"])
+            }
+
+            try await bob.cmd("thread", ["event": root])
+            try await bob.wait("thread.messages.*.body", "eq", ["Lunch on Friday?"])
+            try await write("I'm in", in: bob)
+            try await alice.wait("messages.0.thread.replyCount", "eq", 1)
+            try await alice.wait("messages.0.thread.latestBody", "eq", "I'm in")
+            try #require(try await alice.strings("messages.*.body") == ["Lunch on Friday?", "And who books?"])
+
+            try await alice.cmd("thread", ["event": root])
+            try await alice.wait("thread.messages.*.body", "eq", ["Lunch on Friday?", "I'm in"])
+            try await write("/me cheers", in: alice)
+            try await bob.wait("thread.messages.-1.body", "eq", "cheers")
+            try await bob.cmd("react", ["match": "cheers", "key": "🎉"])
+            try await alice.wait("thread.messages.-1.reactions.*.key", "eq", ["🎉"])
+            try await alice.cmd("send_file", ["path": try w.pngFile(named: "menu.png"), "thread": true])
+            try await bob.wait("thread.messages.-1.body", "eq", "menu.png")
+            try await alice.cmd("edit", ["match": "cheers", "body": "cheers loudly"])
+            try await bob.wait("thread.messages.2.body", "eq", "cheers loudly")
+            try #require(try await bob.strings("messages.*.body") == ["Lunch on Friday?", "And who books?"])
+
+            // Going to a reply opens its thread.
+            let reply = try #require(try await bob.string("thread.messages.1.eventId"))
+            try await bob.cmd("thread", ["close": true])
+            try await bob.wait("thread.rootEventId", "missing")
+            let jump = try await bob.cmd("jump_to", ["event": reply])
+            try #require(jump["found"] as? Bool == true)
+            try #require(try await bob.string("thread.rootEventId") == root)
+            try #require(try await bob.string("thread.scrollTarget") == reply)
+
+            // Replies are read along with the room.
+            try await write("anyone else?", in: alice)
+            try await bob.wait("thread.messages.-1.body", "eq", "anyone else?")
+            try await bob.cmd("select_room", ["room": other])
+            try await bob.wait("thread.rootEventId", "missing")
+            try await alice.cmd("send_message", ["room": other, "body": "elsewhere"])
+            try await bob.wait("messages.-1.body", "eq", "elsewhere")
+            try await eventually("the thread to be read") {
+                let ids = try await bob.strings("rooms.*.id")
+                let index = try #require(ids.firstIndex(of: plans))
+                return try await bob.int("rooms.\(index).unreadCount") == 0
+            }
+
+            // Without its first message, there's still a way to it.
+            try await alice.open(plans)
+            try await alice.cmd("delete", ["event": root])
+            try await bob.open(plans)
+            try await bob.wait("messages.0.messageType", "eq", "deleted")
+            try await bob.wait("messages.0.thread.replyCount", "eq", 4)
+        }
+    }
+
+    @Test("A thread from before this device was there counts and shows every reply")
+    func olderThread() async throws {
+        try await E2EWorld.run("older thread") { w in
+            let (alice, bob) = try await w.pair()
+            let room = try await w.sharedRoom("Plans", owner: alice, member: bob)
+            // Bob has the first message, but not what follows.
+            try await alice.open(room)
+            try await alice.cmd("send_message", ["body": "the question"])
+            try await alice.wait("messages.-1.isLocalEcho", "eq", false)
+            try await bob.open(room)
+            try await bob.wait("messages.-1.body", "eq", "the question")
+            bob.quit()
+            let root = try #require(try await alice.string("messages.-1.eventId"))
+            try await alice.cmd("thread", ["event": root])
+            for body in ["one", "two", "three"] {
+                try await alice.cmd("composer", ["text": body, "thread": true, "action": "send"])
+            }
+            let hay = Array(repeating: "hay", count: 200).joined(separator: " ")
+            for _ in 1...60 { try await alice.cmd("send_message", ["body": hay]) }
+            try await alice.wait("messages.*.isLocalEcho", "not_contains", true)
+
+            try await bob.restart()
+            try await bob.wait("rooms.*.id", "contains", room)
+            try await bob.open(room)
+            // The answer comes in before what it answers.
+            try await alice.cmd("composer", ["text": "four", "thread": true, "action": "send"])
+            try await alice.cmd("send_message", ["body": "the end"])
+            try await bob.wait("messages.-1.body", "eq", "the end")
+            // Scrolling back brings in the replies before what they answer.
+            try await eventually("the first message to load") {
+                try await bob.cmd("load_older")
+                return try await bob.strings("messages.*.body").contains("the question")
+            }
+            try await bob.wait("messages.*.thread.replyCount", "contains", 4)
+
+            // The same after going there directly.
+            let jump = try await bob.cmd("jump_to", ["event": root])
+            try #require(jump["found"] as? Bool == true)
+            try await bob.wait("messages.*.body", "contains", "the question")
+            try await bob.wait("messages.*.thread.replyCount", "contains", 4)
+            try await bob.cmd("thread", ["event": root])
+            try await bob.wait("thread.messages.*.body", "eq", ["the question", "one", "two", "three", "four"])
+            try await alice.cmd("composer", ["text": "five", "thread": true, "action": "send"])
+            try await bob.wait("thread.messages.-1.body", "eq", "five")
         }
     }
 

@@ -48,6 +48,14 @@ enum DebugJSON {
             "highlightedEventId": opt(s.highlightedEventId),
             "details": details(s.messageDetails),
             "search": search(s.search),
+            "thread": s.thread.map { thread in
+                [
+                    "rootEventId": thread.rootEventId,
+                    "messages": thread.loaded.map { message($0, hidden: s.ignoredUsers.contains($0.sender)) },
+                    "hasMoreMessages": thread.hasMoreMessages,
+                    "scrollTarget": opt(thread.scrollTarget?.eventId),
+                ] as [String: Any]
+            } ?? NSNull(),
             "linkPreviewsEnabled": s.linkPreviewsEnabled,
             "linkPreviews": s.visibleMessages.compactMap { message -> [String: Any]? in
                 guard let url = s.linkToPreview(in: message), let page = s.linkPreview(for: url).page else { return nil }
@@ -120,6 +128,9 @@ enum DebugJSON {
             "reactions": m.reactions.map { ["eventId": $0.eventId, "key": $0.key, "sender": $0.sender] },
             // Up to here they've read; not the sender nor the user.
             "readBy": m.readBy.map(\.userId),
+            "thread": m.thread.map {
+                ["replyCount": $0.replyCount, "latestSender": opt($0.latestSender), "latestBody": opt($0.latestBody)] as [String: Any]
+            } ?? NSNull(),
             "mediaMimeType": opt(m.mediaMimeType),
             "mediaSize": opt(m.mediaSize),
         ]
@@ -164,12 +175,12 @@ enum DebugJSON {
     }
 
     @MainActor
-    static func composer(_ s: AppState) -> [String: Any] {
+    static func composer(_ s: AppState, in place: ComposerPlace = .room) -> [String: Any] {
         [
-            "text": s.composer.text,
-            "suggestions": s.composerSuggestions.map(\.id),
-            "highlighted": opt(s.highlightedSuggestion?.id),
-            "problem": opt(s.composer.problem ?? s.problem),
+            "text": s[composer: place].text,
+            "suggestions": s.composerSuggestions(in: place).map(\.id),
+            "highlighted": opt(s.highlightedSuggestion(in: place)?.id),
+            "problem": opt(s[composer: place].problem ?? s.problem),
             "isConfirmingLeave": s.isConfirmingLeave,
         ]
     }

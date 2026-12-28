@@ -9,11 +9,12 @@
 //! snapshot — no manual append/edit/redact/dedup reconciliation, which is the
 //! complex, bug-prone code this module replaces.
 //!
-//! Only one room timeline is active at a time (the open room). Selecting a new
-//! room tears the previous one down. All send operations act on the active
+//! Only one room timeline is active at a time (the open room), next to one for
+//! the open thread, whose messages the room's timeline leaves out. Selecting a
+//! new room tears the previous one down. All send operations act on the active
 //! timeline so they produce local echoes that flow back through the snapshot.
 
-use crate::stack::BlockOnLargeStack;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -21,19 +22,21 @@ use futures_util::{pin_mut, StreamExt};
 use matrix_sdk::ruma::events::room::message::{
     RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
-use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, Mentions};
+use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, AnySyncTimelineEvent, Mentions};
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
-    EventSendState, EventTimelineItem, MsgLikeKind, ReactionStatus, RoomExt, Timeline,
-    TimelineEventFocusThreadMode, TimelineEventItemId, TimelineFocus, TimelineItem,
-    TimelineItemContent,
+    EventSendState, EventTimelineItem, MsgLikeKind, ReactionStatus, RoomExt, ThreadSummary,
+    Timeline, TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId, TimelineFocus,
+    TimelineItem, TimelineItemContent,
 };
 
 use crate::client::{extract_body_and_formatted, extract_media_info, message_type_str};
 use crate::error::{ParlotteError, Result};
-use crate::message::{MessageInfo, ReactionInfo, ReadReceipt};
+use crate::message::{MessageInfo, ReactionInfo, ReadReceipt, ThreadInfo};
+use crate::stack::BlockOnLargeStack;
 
 /// Events to back-paginate when the SDK resets the open timeline to empty.
 const RESET_REFILL_EVENTS: u16 = 30;
@@ -53,6 +56,8 @@ pub trait TimelineListener: Send + Sync + 'static {
 /// can never disturb a different one.
 struct TimelineGeneration {
     room_id: OwnedRoomId,
+    /// The first message of the thread it shows, if it's one.
+    thread: Option<OwnedEventId>,
     timeline: Arc<Timeline>,
     stop_flag: Arc<AtomicBool>,
     join: tokio::task::JoinHandle<()>,
@@ -83,13 +88,13 @@ impl TimelineManager {
             .map(|g| g.room_id.clone())
     }
 
-    /// The active timeline handle, if it matches `room_id`. Send operations use
-    /// this so they act on the room the user actually has open.
-    fn timeline_for(&self, room_id: &RoomId) -> Option<Arc<Timeline>> {
+    /// The active timeline handle, if it matches the room and thread. Send
+    /// operations use this so they act on what the user actually has open.
+    fn timeline_for(&self, room_id: &RoomId, thread: Option<&str>) -> Option<Arc<Timeline>> {
         let guard = self.current.lock().unwrap();
         guard
             .as_ref()
-            .filter(|g| g.room_id == room_id)
+            .filter(|g| g.room_id == room_id && g.thread.as_ref().map(|t| t.as_str()) == thread)
             .map(|g| g.timeline.clone())
     }
 
@@ -117,14 +122,18 @@ impl TimelineManager {
         // room-open (the cold-start lag). Older history loads on scroll via
         // `paginate_back`, and live events stream in through the diff loop.
         let generation = runtime.block_on_large_stack(async {
-            let timeline =
-                room(client, &room_id)?
-                    .timeline()
-                    .await
-                    .map_err(|e| ParlotteError::Room {
-                        message: format!("failed to build timeline: {e}"),
-                    })?;
-            Ok::<_, ParlotteError>(subscribe(room_id, timeline, listener, true).await)
+            // Threads are shown apart, from the message they start with.
+            let timeline = room(client, &room_id)?
+                .timeline_builder()
+                .with_focus(TimelineFocus::Live {
+                    hide_threaded_events: true,
+                })
+                .build()
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to build timeline: {e}"),
+                })?;
+            Ok::<_, ParlotteError>(subscribe(room_id, None, timeline, listener, true).await)
         })?;
         *self.current.lock().unwrap() = Some(generation);
         Ok(())
@@ -133,7 +142,8 @@ impl TimelineManager {
     /// Replace the open room's timeline with one around `event_id`, which can
     /// be anywhere in its history. It doesn't follow new messages: `start`
     /// goes back to the live one. Until the event is loaded, and if that
-    /// fails, the current timeline stays.
+    /// fails, the current timeline stays. It also stays if the event is in a
+    /// thread, whose first message is returned then.
     pub fn start_at(
         &self,
         client: &Client,
@@ -141,15 +151,25 @@ impl TimelineManager {
         room_id: &str,
         event_id: &str,
         listener: Arc<dyn TimelineListener>,
-    ) -> Result<()> {
+    ) -> Result<Option<OwnedEventId>> {
+        let target = parse_event_id(event_id)?;
+        let changes = self.next_change();
+        let thread = runtime.block_on_large_stack(async {
+            let room = room(client, &parse_room_id(room_id)?)?;
+            Ok::<_, ParlotteError>(thread_root(&room, &target).await)
+        })?;
+        if thread.is_some() {
+            return Ok(thread);
+        }
         let focus = TimelineFocus::Event {
-            target: parse_event_id(event_id)?,
+            target,
             num_context_events: FOCUS_CONTEXT_EVENTS,
             thread_mode: TimelineEventFocusThreadMode::Automatic {
-                hide_threaded_events: false,
+                hide_threaded_events: true,
             },
         };
-        self.start_focused(client, runtime, room_id, focus, listener)
+        self.open(client, runtime, room_id, focus, listener, changes)?;
+        Ok(None)
     }
 
     /// Open the timeline of a part of a room. The current one stays until it's
@@ -162,9 +182,29 @@ impl TimelineManager {
         focus: TimelineFocus,
         listener: Arc<dyn TimelineListener>,
     ) -> Result<()> {
+        let changes = self.next_change();
+        self.open(client, runtime, room_id, focus, listener, changes)
+    }
+
+    /// Overtakes earlier requests that are still loading.
+    fn next_change(&self) -> u64 {
+        self.changes.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn open(
+        &self,
+        client: &Client,
+        runtime: &tokio::runtime::Runtime,
+        room_id: &str,
+        focus: TimelineFocus,
+        listener: Arc<dyn TimelineListener>,
+        changes: u64,
+    ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
-        // Also overtakes an earlier request that is still loading.
-        let changes = self.changes.fetch_add(1, Ordering::SeqCst) + 1;
+        let thread = match &focus {
+            TimelineFocus::Thread { root_event_id } => Some(root_event_id.clone()),
+            _ => None,
+        };
 
         runtime.block_on_large_stack(async {
             let timeline = room(client, &room_id)?
@@ -189,7 +229,9 @@ impl TimelineManager {
             if let Some(previous) = previous {
                 previous.end().await;
             }
-            let generation = subscribe(room_id, timeline, listener, false).await;
+            // Of these, only a thread follows new messages.
+            let is_live = thread.is_some();
+            let generation = subscribe(room_id, thread, timeline, listener, is_live).await;
             let mut current = self.current.lock().unwrap();
             if self.changes.load(Ordering::SeqCst) == changes {
                 *current = Some(generation);
@@ -210,10 +252,11 @@ impl TimelineManager {
         &self,
         runtime: &tokio::runtime::Runtime,
         room_id: &str,
+        thread: Option<&str>,
         num_events: u16,
     ) -> Result<bool> {
         let room_id = parse_room_id(room_id)?;
-        let timeline = self.require_timeline(&room_id)?;
+        let timeline = self.require_timeline(&room_id, thread)?;
         runtime.block_on_large_stack(async {
             timeline
                 .paginate_backwards(num_events)
@@ -233,7 +276,7 @@ impl TimelineManager {
         num_events: u16,
     ) -> Result<bool> {
         let room_id = parse_room_id(room_id)?;
-        let timeline = self.require_timeline(&room_id)?;
+        let timeline = self.require_timeline(&room_id, None)?;
         runtime.block_on_large_stack(async {
             timeline
                 .paginate_forwards(num_events)
@@ -249,13 +292,14 @@ impl TimelineManager {
         &self,
         runtime: &tokio::runtime::Runtime,
         room_id: &str,
+        thread: Option<&str>,
         body: &str,
         is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let mentions = parse_mentions(mentions)?;
-        let timeline = self.require_timeline(&room_id)?;
+        let timeline = self.require_timeline(&room_id, thread)?;
         let content =
             RoomMessageEventContent::from(message_content(body, is_emote)).add_mentions(mentions);
         let content = AnyMessageLikeEventContent::RoomMessage(content);
@@ -271,10 +315,12 @@ impl TimelineManager {
     }
 
     /// Send a reply to `in_reply_to` in the active room as a local echo.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_reply(
         &self,
         runtime: &tokio::runtime::Runtime,
         room_id: &str,
+        thread: Option<&str>,
         in_reply_to: &str,
         body: &str,
         is_emote: bool,
@@ -283,7 +329,7 @@ impl TimelineManager {
         let room_id = parse_room_id(room_id)?;
         let event_id = parse_event_id(in_reply_to)?;
         let mentions = parse_mentions(mentions)?;
-        let timeline = self.require_timeline(&room_id)?;
+        let timeline = self.require_timeline(&room_id, thread)?;
         let content = message_content(body, is_emote).add_mentions(mentions);
         runtime.block_on_large_stack(async {
             timeline
@@ -303,12 +349,13 @@ impl TimelineManager {
         &self,
         runtime: &tokio::runtime::Runtime,
         room_id: &str,
+        thread: Option<&str>,
         target_event_id: &str,
         key: &str,
     ) -> Result<()> {
         let room_id = parse_room_id(room_id)?;
         let event_id = parse_event_id(target_event_id)?;
-        let timeline = self.require_timeline(&room_id)?;
+        let timeline = self.require_timeline(&room_id, thread)?;
         let item_id = TimelineEventItemId::EventId(event_id);
         runtime.block_on_large_stack(async {
             timeline
@@ -321,8 +368,8 @@ impl TimelineManager {
         Ok(())
     }
 
-    fn require_timeline(&self, room_id: &RoomId) -> Result<Arc<Timeline>> {
-        self.timeline_for(room_id)
+    fn require_timeline(&self, room_id: &RoomId, thread: Option<&str>) -> Result<Arc<Timeline>> {
+        self.timeline_for(room_id, thread)
             .ok_or_else(|| ParlotteError::Room {
                 message: "no active timeline for this room".to_owned(),
             })
@@ -371,7 +418,7 @@ fn parse_room_id(id: &str) -> Result<OwnedRoomId> {
     })
 }
 
-fn parse_event_id(id: &str) -> Result<OwnedEventId> {
+pub(crate) fn parse_event_id(id: &str) -> Result<OwnedEventId> {
     EventId::parse(id).map_err(|e| ParlotteError::Room {
         message: format!("invalid event ID: {e}"),
     })
@@ -383,16 +430,29 @@ fn room(client: &Client, room_id: &RoomId) -> Result<Room> {
     })
 }
 
+/// The first message of the thread that `event_id` is in, if it is and can be
+/// loaded.
+pub(crate) async fn thread_root(room: &Room, event_id: &EventId) -> Option<OwnedEventId> {
+    let event = room.load_or_fetch_event(event_id, None).await.ok()?;
+    extract_thread_root(event.raw())
+}
+
 /// Hand `listener` the timeline's messages, now and after every change.
 async fn subscribe(
     room_id: OwnedRoomId,
+    thread: Option<OwnedEventId>,
     timeline: Timeline,
     listener: Arc<dyn TimelineListener>,
     is_live: bool,
 ) -> TimelineGeneration {
     let timeline = Arc::new(timeline);
     let (mut items, stream) = timeline.subscribe().await;
-    listener.on_timeline_update(snapshot(&items));
+    let shows_threads = thread.is_none();
+    let replies = match shows_threads {
+        true => ThreadReplies::load(timeline.room()).await,
+        false => ThreadReplies::default(),
+    };
+    listener.on_timeline_update(snapshot(&items, &replies));
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let loop_stop = stop_flag.clone();
@@ -412,7 +472,11 @@ async fn subscribe(
             if loop_stop.load(Ordering::SeqCst) {
                 break;
             }
-            let messages = snapshot(&items);
+            let replies = match shows_threads {
+                true => ThreadReplies::load(loop_timeline.room()).await,
+                false => ThreadReplies::default(),
+            };
+            let messages = snapshot(&items, &replies);
             let emptied = messages.is_empty();
             listener.on_timeline_update(messages);
             // The SDK clears the event cache wholesale in some cases —
@@ -431,6 +495,7 @@ async fn subscribe(
 
     TimelineGeneration {
         room_id,
+        thread,
         timeline,
         stop_flag,
         join,
@@ -464,10 +529,82 @@ fn parse_mentions(user_ids: &[String]) -> Result<Mentions> {
 /// Virtual items (date dividers, read markers) and non-message events
 /// (membership/state changes, polls, stickers) are skipped. The read receipts
 /// of those go to the message before them.
-fn snapshot(items: &Vector<Arc<TimelineItem>>) -> Vec<MessageInfo> {
+/// The replies in threads among the events loaded, by the ID of the thread's
+/// first message. The SDK's own summaries miss threads whose replies weren't
+/// synced live (they came while the app was closed, or before it knew about
+/// threads) and those of deleted messages, and as the room leaves the replies
+/// out, nothing would lead to them.
+#[derive(Default)]
+struct ThreadReplies(HashMap<OwnedEventId, ThreadInfo>);
+
+impl ThreadReplies {
+    async fn load(room: &Room) -> Self {
+        let events = match room.event_cache().await {
+            Ok((cache, _handles)) => cache.events().await.unwrap_or_default(),
+            Err(_) => vec![],
+        };
+        Self::count(events.iter().map(|event| event.raw()))
+    }
+
+    fn count<'a>(events: impl Iterator<Item = &'a Raw<AnySyncTimelineEvent>>) -> Self {
+        let mut threads: HashMap<_, ThreadInfo> = HashMap::new();
+        for event in events {
+            // Most events aren't replies: don't parse those.
+            if !event.json().get().contains("m.thread") {
+                continue;
+            }
+            let Some(root) = extract_thread_root(event) else {
+                continue;
+            };
+            let info = threads.entry(root).or_insert(ThreadInfo {
+                reply_count: 0,
+                latest_sender: None,
+                latest_body: None,
+            });
+            info.reply_count += 1;
+            info.latest_body = event
+                .get_field::<serde_json::Value>("content")
+                .ok()
+                .flatten()
+                .and_then(|content| Some(content.get("body")?.as_str()?.to_owned()));
+            info.latest_sender = event.get_field("sender").ok().flatten();
+        }
+        Self(threads)
+    }
+
+    /// What to show for `root`, given the SDK's summary.
+    fn info(&self, root: Option<&EventId>, summary: Option<ThreadInfo>) -> Option<ThreadInfo> {
+        let counted = root.and_then(|root| self.0.get(root));
+        match (summary, counted) {
+            // It may know from the server of replies that aren't loaded, and
+            // of the latest one's edits.
+            (Some(mut summary), Some(counted)) => {
+                summary.reply_count = summary.reply_count.max(counted.reply_count);
+                if summary.latest_body.is_none() {
+                    summary.latest_sender.clone_from(&counted.latest_sender);
+                    summary.latest_body.clone_from(&counted.latest_body);
+                }
+                Some(summary)
+            }
+            (summary, counted) => summary.or_else(|| counted.cloned()),
+        }
+    }
+}
+
+/// The first message of the thread an event is in.
+pub(crate) fn extract_thread_root(event: &Raw<AnySyncTimelineEvent>) -> Option<OwnedEventId> {
+    let content: serde_json::Value = event.get_field("content").ok()??;
+    let relation = content.get("m.relates_to")?;
+    if relation.get("rel_type")? != "m.thread" {
+        return None;
+    }
+    EventId::parse(relation.get("event_id")?.as_str()?).ok()
+}
+
+fn snapshot(items: &Vector<Arc<TimelineItem>>, replies: &ThreadReplies) -> Vec<MessageInfo> {
     let mut messages: Vec<MessageInfo> = Vec::new();
     for item in items {
-        messages.extend(timeline_item_to_message(item));
+        messages.extend(timeline_item_to_message(item, replies));
         let (Some(event), Some(last)) = (item.as_event(), messages.last_mut()) else {
             continue;
         };
@@ -476,7 +613,7 @@ fn snapshot(items: &Vector<Arc<TimelineItem>>) -> Vec<MessageInfo> {
     messages
 }
 
-fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
+fn timeline_item_to_message(item: &TimelineItem, replies: &ThreadReplies) -> Option<MessageInfo> {
     let ev = item.as_event()?;
     let item_id = item.unique_id().0.clone();
 
@@ -495,6 +632,10 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
         TimelineItemContent::MsgLike(msglike) => {
             let replied_to_event_id = msglike.in_reply_to.as_ref().map(|d| d.event_id.to_string());
             let reactions = collect_reactions(msglike);
+            let thread = replies.info(
+                ev.event_id(),
+                msglike.thread_summary.as_ref().and_then(thread_info),
+            );
 
             match &msglike.kind {
                 MsgLikeKind::Message(message) => {
@@ -521,6 +662,7 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
                         media_size,
                         reactions,
                         read_by: vec![],
+                        thread,
                     })
                 }
                 MsgLikeKind::UnableToDecrypt(_) => Some(MessageInfo {
@@ -533,6 +675,19 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
                     timestamp_ms,
                     replied_to_event_id,
                     reactions,
+                    thread,
+                    ..Default::default()
+                }),
+                // Still leads to its thread.
+                MsgLikeKind::Redacted if thread.is_some() => Some(MessageInfo {
+                    item_id,
+                    send_state,
+                    event_id,
+                    sender,
+                    body: "Deleted message".to_owned(),
+                    message_type: "deleted".to_owned(),
+                    timestamp_ms,
+                    thread,
                     ..Default::default()
                 }),
                 // Redacted messages, stickers, polls, locations and other
@@ -543,6 +698,23 @@ fn timeline_item_to_message(item: &TimelineItem) -> Option<MessageInfo> {
         // State changes, membership changes, call events, etc. are not shown.
         _ => None,
     }
+}
+
+fn thread_info(summary: &ThreadSummary) -> Option<ThreadInfo> {
+    if summary.num_replies == 0 {
+        return None;
+    }
+    let latest = match &summary.latest_event {
+        TimelineDetails::Ready(event) => Some(event),
+        _ => None,
+    };
+    Some(ThreadInfo {
+        reply_count: summary.num_replies,
+        latest_sender: latest.map(|event| event.sender.to_string()),
+        latest_body: latest
+            .and_then(|event| event.content.as_message())
+            .map(|message| extract_body_and_formatted(message.msgtype()).0),
+    })
 }
 
 fn read_receipts<'a>(
@@ -578,4 +750,46 @@ fn collect_reactions(msglike: &matrix_sdk_ui::timeline::MsgLikeContent) -> Vec<R
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_replies_are_counted_by_their_first_message() {
+        let event = |sender: &str, body: &str, content: serde_json::Value| {
+            let mut content = content;
+            content["body"] = body.into();
+            let event = serde_json::json!({ "sender": sender, "content": content });
+            Raw::new(&event).unwrap().cast_unchecked()
+        };
+        let thread = |root: &str| serde_json::json!({ "m.relates_to": { "rel_type": "m.thread", "event_id": root } });
+        let events: Vec<Raw<AnySyncTimelineEvent>> = vec![
+            event("@a:x", "about m.thread", serde_json::json!({})),
+            event("@a:x", "one", thread("$root")),
+            event("@b:x", "other", thread("$other")),
+            event("@b:x", "two", thread("$root")),
+        ];
+        let replies = ThreadReplies::count(events.iter());
+        let id = |id: &str| EventId::parse(id).unwrap();
+        let info = |reply_count, sender: &str, body: &str| ThreadInfo {
+            reply_count,
+            latest_sender: Some(sender.to_owned()),
+            latest_body: Some(body.to_owned()),
+        };
+        assert_eq!(replies.0.len(), 2);
+        assert_eq!(
+            replies.info(Some(&id("$root")), None),
+            Some(info(2, "@b:x", "two"))
+        );
+        assert_eq!(replies.info(Some(&id("$none")), None), None);
+        // The server knows of more; or of fewer, as far as the SDK says.
+        for (sdk, shown) in [(9, 9), (1, 2)] {
+            assert_eq!(
+                replies.info(Some(&id("$root")), Some(info(sdk, "@b:x", "edited"))),
+                Some(info(shown, "@b:x", "edited"))
+            );
+        }
+    }
 }

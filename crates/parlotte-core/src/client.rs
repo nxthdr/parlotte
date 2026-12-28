@@ -36,7 +36,7 @@ use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, Use
 use crate::search::{SearchCoverage, SearchIndex, SearchResult};
 use crate::session::{SessionChangeEvent, SessionChangeListener};
 use crate::sync::{SyncListener, SyncManager};
-use crate::timeline::{TimelineListener, TimelineManager};
+use crate::timeline::{parse_event_id, TimelineListener, TimelineManager};
 use crate::verification::{
     self, ActiveVerification, SharedActive, VerificationListener, VerificationRequestInfo,
     VerificationState,
@@ -55,6 +55,8 @@ pub struct ParlotteClient {
     timeline_manager: TimelineManager,
     /// The open room's pinned messages.
     pinned_timeline: TimelineManager,
+    /// The thread that is open next to the room.
+    thread_timeline: TimelineManager,
     active_verification: SharedActive,
     /// In-progress cross-signing identity reset. Populated by
     /// `begin_reset_identity` when the server requires OAuth/UIAA approval,
@@ -117,6 +119,10 @@ fn install_token_saver(client: &Client, listener: SharedSessionListener) -> Resu
         })
 }
 
+/// How many replies in threads to skip when looking for a room's message at a
+/// certain time.
+const MAX_THREADED_AT_TIME: usize = 20;
+
 impl ParlotteClient {
     /// Access the inner client, panicking if already shut down.
     pub(crate) fn client(&self) -> &Client {
@@ -136,6 +142,10 @@ impl ParlotteClient {
             let mut builder = Client::builder()
                 .homeserver_url(homeserver_url)
                 .handle_refresh_tokens()
+                // Counts the replies in threads, and keeps them apart.
+                .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
+                    with_subscriptions: false,
+                })
                 // matrix-sdk defaults to `Manual`: room keys are never pulled
                 // from the server-side backup, so after entering the recovery
                 // key on a new device (or reinstall) old encrypted history
@@ -171,6 +181,7 @@ impl ParlotteClient {
             sync_manager: SyncManager::new(),
             timeline_manager: TimelineManager::new(),
             pinned_timeline: TimelineManager::new(),
+            thread_timeline: TimelineManager::new(),
             active_verification: Arc::new(tokio::sync::Mutex::new(ActiveVerification::default())),
             active_reset: Arc::new(tokio::sync::Mutex::new(None)),
             verification_handle: std::sync::Mutex::new(None),
@@ -708,7 +719,9 @@ impl ParlotteClient {
                 let is_direct = room.is_direct().await.unwrap_or(false);
 
                 let notification_mode = self.notification_modes.get(&room).await;
-                let unread_count = UnreadCounts::of(&room).for_mode(notification_mode);
+                let unread_count = UnreadCounts::of(&room, notification_mode)
+                    .await
+                    .for_mode(notification_mode);
 
                 rooms.push(RoomInfo {
                     id: room.room_id().to_string(),
@@ -1369,6 +1382,7 @@ impl ParlotteClient {
     pub fn stop_timeline(&self) {
         self.timeline_manager.stop(&self.runtime);
         self.pinned_timeline.stop(&self.runtime);
+        self.thread_timeline.stop(&self.runtime);
     }
 
     /// Whether a timeline is currently active for `room_id`.
@@ -1380,20 +1394,86 @@ impl ParlotteClient {
     /// snapshot. Returns `true` if the start of the room has been reached.
     pub fn paginate_timeline_back(&self, room_id: &str, num_events: u16) -> Result<bool> {
         self.timeline_manager
-            .paginate_back(&self.runtime, room_id, num_events)
+            .paginate_back(&self.runtime, room_id, None, num_events)
     }
 
     /// Show the open room around `event_id` instead of its latest messages.
-    /// `start_timeline` goes back to those.
+    /// `start_timeline` goes back to those. If the event is in a thread,
+    /// nothing changes, and the thread's first message is returned.
     pub fn start_timeline_at(
         &self,
         room_id: &str,
         event_id: &str,
         listener: Arc<dyn TimelineListener>,
+    ) -> Result<Option<String>> {
+        self.ensure_event_cache()?;
+        let thread = self.timeline_manager.start_at(
+            self.client(),
+            &self.runtime,
+            room_id,
+            event_id,
+            listener,
+        )?;
+        Ok(thread.map(|root| root.to_string()))
+    }
+
+    /// Follow the thread that starts with `root`, next to the open room. Any
+    /// message can start one. Ends with `stop_thread` or `stop_timeline`.
+    pub fn start_thread(
+        &self,
+        room_id: &str,
+        root: &str,
+        listener: Arc<dyn TimelineListener>,
     ) -> Result<()> {
         self.ensure_event_cache()?;
-        self.timeline_manager
-            .start_at(self.client(), &self.runtime, room_id, event_id, listener)
+        let root_event_id = parse_event_id(root)?;
+        self.thread_timeline.start_focused(
+            self.client(),
+            &self.runtime,
+            room_id,
+            TimelineFocus::Thread { root_event_id },
+            listener,
+        )
+    }
+
+    pub fn stop_thread(&self) {
+        self.thread_timeline.stop(&self.runtime);
+    }
+
+    /// Load older messages of the open thread. Returns `true` once its first
+    /// one is loaded.
+    pub fn paginate_thread_back(&self, room_id: &str, root: &str, num_events: u16) -> Result<bool> {
+        self.thread_timeline
+            .paginate_back(&self.runtime, room_id, Some(root), num_events)
+    }
+
+    /// The timeline of the open thread if one is given, else of the room.
+    fn timeline(&self, thread: Option<&str>) -> &TimelineManager {
+        match thread {
+            Some(_) => &self.thread_timeline,
+            None => &self.timeline_manager,
+        }
+    }
+
+    /// The newest message this device knows of in a room, threads included.
+    pub fn latest_message_id(&self, room_id: &str) -> Result<Option<String>> {
+        let room = self.room(room_id)?;
+        self.runtime.block_on_large_stack(async {
+            let failed = |e| ParlotteError::Room {
+                message: format!("failed to load the latest message: {e}"),
+            };
+            let (cache, _handles) = room.event_cache().await.map_err(failed)?;
+            let events = cache.events().await.map_err(failed)?;
+            let newest = events.iter().rev().find(|event| {
+                matches!(
+                    event.kind.event_type().as_deref(),
+                    Some("m.room.message" | "m.room.encrypted" | "m.sticker")
+                )
+            });
+            Ok(newest
+                .and_then(|event| event.event_id())
+                .map(|id| id.to_string()))
+        })
     }
 
     /// Load newer messages after `start_timeline_at`. Returns `true` once the
@@ -1475,46 +1555,71 @@ impl ParlotteClient {
     /// The first event at or after a time, or the last one before it. `None`
     /// if the server knows of neither.
     pub fn event_at_time(&self, room_id: &str, timestamp_ms: u64) -> Result<Option<EventAtTime>> {
-        let room_id = self.room(room_id)?.room_id().to_owned();
-        let ts = UInt::try_from(timestamp_ms)
-            .map(MilliSecondsSinceUnixEpoch)
-            .map_err(|e| ParlotteError::Room {
-                message: format!("invalid time: {e}"),
-            })?;
+        let room = self.room(room_id)?;
+        let time = |ms: u64| {
+            UInt::try_from(ms)
+                .map(MilliSecondsSinceUnixEpoch)
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("invalid time: {e}"),
+                })
+        };
+        time(timestamp_ms)?;
         self.runtime.block_on_large_stack(async {
             for direction in [Direction::Forward, Direction::Backward] {
-                let request =
-                    get_event_by_timestamp::v1::Request::new(room_id.clone(), ts, direction);
-                match self.client().send(request).await {
-                    Ok(found) => {
-                        return Ok(Some(EventAtTime {
-                            event_id: found.event_id.to_string(),
-                            timestamp_ms: found.origin_server_ts.0.into(),
-                        }))
+                let mut from = timestamp_ms;
+                let mut thread = None;
+                // Replies in threads aren't in the room's timeline.
+                for _ in 0..MAX_THREADED_AT_TIME {
+                    let request = get_event_by_timestamp::v1::Request::new(
+                        room.room_id().to_owned(),
+                        time(from)?,
+                        direction,
+                    );
+                    let found = match self.client().send(request).await {
+                        Ok(found) => found,
+                        Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => break,
+                        Err(e) => {
+                            return Err(ParlotteError::Network {
+                                message: format!("failed to look up the date: {e}"),
+                            })
+                        }
+                    };
+                    let timestamp_ms = found.origin_server_ts.0.into();
+                    let at = |event_id: &EventId| EventAtTime {
+                        event_id: event_id.to_string(),
+                        timestamp_ms,
+                    };
+                    match crate::timeline::thread_root(&room, &found.event_id).await {
+                        None => return Ok(Some(at(&found.event_id))),
+                        Some(root) => thread = Some(at(&root)),
                     }
-                    Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => {}
-                    Err(e) => {
-                        return Err(ParlotteError::Network {
-                            message: format!("failed to look up the date: {e}"),
-                        })
-                    }
+                    from = match direction {
+                        Direction::Forward => timestamp_ms + 1,
+                        Direction::Backward => timestamp_ms.saturating_sub(1),
+                    };
+                }
+                // Nothing but a busy thread: where it started, then.
+                if thread.is_some() {
+                    return Ok(thread);
                 }
             }
             Ok(None)
         })
     }
 
-    /// Send a plain-text message to the active room (local echo via timeline).
+    /// Send a plain-text message to the active room (local echo via timeline),
+    /// or to `thread`, which has to be open.
     /// `mentions` are the user IDs to notify.
     pub fn timeline_send_message(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         body: &str,
         is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
-        self.timeline_manager
-            .send_message(&self.runtime, room_id, body, is_emote, mentions)
+        self.timeline(thread)
+            .send_message(&self.runtime, room_id, thread, body, is_emote, mentions)
     }
 
     /// Send a reply to `in_reply_to` in the active room (local echo). Notifies
@@ -1522,14 +1627,16 @@ impl ParlotteClient {
     pub fn timeline_send_reply(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         in_reply_to: &str,
         body: &str,
         is_emote: bool,
         mentions: &[String],
     ) -> Result<()> {
-        self.timeline_manager.send_reply(
+        self.timeline(thread).send_reply(
             &self.runtime,
             room_id,
+            thread,
             in_reply_to,
             body,
             is_emote,
@@ -1541,11 +1648,12 @@ impl ParlotteClient {
     pub fn timeline_toggle_reaction(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         target_event_id: &str,
         key: &str,
     ) -> Result<()> {
-        self.timeline_manager
-            .toggle_reaction(&self.runtime, room_id, target_event_id, key)
+        self.timeline(thread)
+            .toggle_reaction(&self.runtime, room_id, thread, target_event_id, key)
     }
 
     /// Access the underlying matrix_sdk::Client (for advanced usage / tests).
@@ -1965,11 +2073,14 @@ impl ParlotteClient {
     /// the mime's top-level type is `image`, the attachment is sent as
     /// `m.image` with the provided dimensions; otherwise it is sent as
     /// `m.file`.
-    /// Send a file/image attachment. Returns the event ID assigned by the
-    /// server so the UI can resolve its optimistic placeholder.
+    ///
+    /// `thread`: the first message of the thread to send it to. Returns the
+    /// event ID assigned by the server.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_attachment(
         &self,
         room_id: &str,
+        thread: Option<&str>,
         filename: &str,
         mime_type: &str,
         data: Vec<u8>,
@@ -1979,6 +2090,8 @@ impl ParlotteClient {
         use matrix_sdk::attachment::{
             AttachmentConfig, AttachmentInfo, BaseFileInfo, BaseImageInfo,
         };
+        use matrix_sdk::room::reply::{EnforceThread, Reply};
+        use matrix_sdk::ruma::events::room::message::{AddMentions, ReplyWithinThread};
         use matrix_sdk::ruma::UInt;
 
         let mime: mime::Mime =
@@ -2001,19 +2114,18 @@ impl ParlotteClient {
             AttachmentInfo::File(BaseFileInfo { size: size_uint })
         };
 
-        let client = self.client();
+        let room = self.room(room_id)?;
+        let reply = thread
+            .map(|root| {
+                Ok::<_, ParlotteError>(Reply {
+                    event_id: parse_event_id(root)?,
+                    enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+                    add_mentions: AddMentions::No,
+                })
+            })
+            .transpose()?;
         self.runtime.block_on_large_stack(async {
-            let room_id = <&RoomId>::try_from(room_id).map_err(|e| ParlotteError::Room {
-                message: format!("invalid room ID: {e}"),
-            })?;
-
-            let room = client
-                .get_room(room_id)
-                .ok_or_else(|| ParlotteError::Room {
-                    message: format!("room {room_id} not found"),
-                })?;
-
-            let config = AttachmentConfig::new().info(info);
+            let config = AttachmentConfig::new().info(info).reply(reply);
             let response = room
                 .send_attachment(filename.to_owned(), &mime, data, config)
                 .await
@@ -2922,6 +3034,7 @@ impl Drop for ParlotteClient {
         let sync_manager = &self.sync_manager;
         let timeline_manager = &self.timeline_manager;
         let pinned_timeline = &self.pinned_timeline;
+        let thread_timeline = &self.thread_timeline;
         let active_verification = self.active_verification.clone();
         let search_index = &self.search_index;
 
@@ -2932,6 +3045,7 @@ impl Drop for ParlotteClient {
             // Client clone (via its Room) that must be released in the runtime.
             timeline_manager.drain().await;
             pinned_timeline.drain().await;
+            thread_timeline.drain().await;
             search_index.drain().await;
             // Stop and reap the session-change subscription task likewise.
             if let Some(task) = session_task {
@@ -3091,6 +3205,11 @@ mod tests {
             ("room_members", op(|c, r| c.room_members(r))),
             ("url_preview", op(|c, r| c.url_preview(r, "https://x.com"))),
             ("event_at_time", op(|c, r| c.event_at_time(r, 0))),
+            ("latest_message_id", op(|c, r| c.latest_message_id(r))),
+            (
+                "start_thread",
+                op(|c, r| c.start_thread(r, EVENT, Arc::new(IgnoreTimeline))),
+            ),
             (
                 "start_pinned_timeline",
                 op(|c, r| c.start_pinned_timeline(r, Arc::new(IgnoreTimeline))),
@@ -3114,7 +3233,7 @@ mod tests {
             ),
             (
                 "send_attachment",
-                op(|c, r| c.send_attachment(r, "f.png", "image/png", vec![1], None, None)),
+                op(|c, r| c.send_attachment(r, None, "f.png", "image/png", vec![1], None, None)),
             ),
             ("edit_message", op(|c, r| c.edit_message(r, EVENT, "new"))),
             ("redact_message", op(|c, r| c.redact_message(r, EVENT))),
@@ -3176,11 +3295,13 @@ mod tests {
             ("create_dm", op(|c, u| c.create_dm(u))),
             (
                 "timeline_send_message",
-                op(|c, u| c.timeline_send_message(ROOM, "hi", false, &[u.into()])),
+                op(|c, u| c.timeline_send_message(ROOM, None, "hi", false, &[u.into()])),
             ),
             (
                 "timeline_send_reply",
-                op(|c, u| c.timeline_send_reply(ROOM, "$e:example.com", "hi", false, &[u.into()])),
+                op(|c, u| {
+                    c.timeline_send_reply(ROOM, None, "$e:example.com", "hi", false, &[u.into()])
+                }),
             ),
         ];
         check_all(room_scoped, "not-a-user", is_room, "invalid user ID");
@@ -3203,7 +3324,9 @@ mod tests {
         let room: Vec<(&str, Op)> = vec![
             (
                 "send_attachment mime",
-                op(|c, m| c.send_attachment("!room:example.com", "f", m, vec![1], None, None)),
+                op(|c, m| {
+                    c.send_attachment("!room:example.com", None, "f", m, vec![1], None, None)
+                }),
             ),
             ("set_avatar mime", op(|c, m| c.set_avatar(m, vec![1]))),
         ];

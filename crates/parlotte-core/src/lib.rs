@@ -23,7 +23,7 @@ pub use emoji::{all_emoji, EmojiEntry};
 pub use error::ParlotteError;
 pub use message::{
     EventAtTime, LoginMethods, MatrixSessionData, MessageBatch, MessageInfo, OidcSessionData,
-    ReactionInfo, SessionInfo, SsoProvider, UserProfile,
+    ReactionInfo, SessionInfo, SsoProvider, ThreadInfo, UserProfile,
 };
 pub use notifications::RoomNotificationMode;
 pub use recovery::RecoveryState;
