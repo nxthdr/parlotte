@@ -12,9 +12,11 @@ use matrix_sdk::encryption::{
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::api::Direction;
+use matrix_sdk::ruma::events::receipt::ReceiptThread;
 use matrix_sdk::ruma::events::room::message::{
     AddMentions, ReplyWithinThread, RoomMessageEventContent,
 };
@@ -91,6 +93,32 @@ pub struct ParlotteClient {
 }
 
 type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
+
+/// Tell the server that everything up to our joining `room` is read.
+///
+/// An invite is a notification. Synapse means to leave it out once we joined,
+/// but its running totals, updated every 30 seconds, have it: until something
+/// in the room is read, the unread count is one too high.
+async fn mark_invite_read(room: &Room) -> matrix_sdk::Result<()> {
+    // Our join is the newest event, unless someone wrote in the meantime; that
+    // stays unread. It may not have synced yet, so ask for it.
+    let newest = room.messages(MessagesOptions::backward()).await?;
+    let join = newest.chunk.iter().find(|event| {
+        let field = |name| event.raw().get_field::<String>(name).ok().flatten();
+        field("type").as_deref() == Some("m.room.member")
+            && field("state_key").as_deref() == Some(room.own_user_id().as_str())
+    });
+    if let Some(event_id) = join.and_then(|event| event.event_id()) {
+        // Private: the others don't have to see it.
+        room.send_single_receipt(
+            ReceiptType::ReadPrivate,
+            ReceiptThread::Unthreaded,
+            event_id.to_owned(),
+        )
+        .await?;
+    }
+    Ok(())
+}
 
 fn oidc_session_data(client: &Client) -> Option<OidcSessionData> {
     let session = client.oauth().full_session()?;
@@ -1897,6 +1925,7 @@ impl ParlotteClient {
             message: format!("invalid room ID: {e}"),
         })?;
         self.runtime.block_on_large_stack(async {
+            let invited = self.client().invited_rooms();
             let joined = self
                 .client()
                 .join_room_by_id_or_alias(&room, &[])
@@ -1904,6 +1933,11 @@ impl ParlotteClient {
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to join room: {e}"),
                 })?;
+            if invited.iter().any(|r| r.room_id() == joined.room_id()) {
+                if let Err(e) = mark_invite_read(&joined).await {
+                    tracing::warn!("failed to mark the invite as read: {e}");
+                }
+            }
             Ok(joined.room_id().to_string())
         })
     }
@@ -2059,7 +2093,6 @@ impl ParlotteClient {
 
     /// Send a read receipt for the given event in a room.
     pub fn send_read_receipt(&self, room_id: &str, event_id: &str) -> Result<()> {
-        use matrix_sdk::ruma::events::receipt::ReceiptThread;
         use matrix_sdk::ruma::OwnedEventId;
 
         let client = self.client();
@@ -2081,15 +2114,11 @@ impl ParlotteClient {
                         message: format!("invalid event ID: {e}"),
                     })?;
 
-            room.send_single_receipt(
-                matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::Read,
-                ReceiptThread::Unthreaded,
-                event_id,
-            )
-            .await
-            .map_err(|e| ParlotteError::Room {
-                message: format!("failed to send read receipt: {e}"),
-            })?;
+            room.send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, event_id)
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to send read receipt: {e}"),
+                })?;
 
             Ok(())
         })
