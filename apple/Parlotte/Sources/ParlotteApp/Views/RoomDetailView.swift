@@ -17,6 +17,7 @@ struct RoomDetailView: View {
                 HStack(spacing: Spacing.md) {
                     // Room identity: avatar + name/topic
                     RoomAvatar(roomName: room.displayName, roomId: room.id, isPublic: room.isPublic, size: AvatarSize.roomHeader)
+                        .presenceBadge(room.presence, size: 9, background: Color(nsColor: .windowBackgroundColor))
 
                     VStack(alignment: .leading, spacing: Spacing.xxs) {
                         HStack(spacing: Spacing.sm) {
@@ -37,6 +38,10 @@ struct RoomDetailView: View {
                                 .font(.roomTopic)
                                 .foregroundStyle(AppColor.textTertiary)
                                 .lineLimit(1)
+                        } else if let presence = room.presence {
+                            Text(presence.label)
+                                .font(.roomTopic)
+                                .foregroundStyle(AppColor.textTertiary)
                         }
                     }
 

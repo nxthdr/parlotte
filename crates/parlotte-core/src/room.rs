@@ -1,4 +1,5 @@
 use crate::notifications::RoomNotificationMode;
+use crate::presence::Presence;
 
 /// Summary information about a joined or invited room.
 #[derive(Debug, Clone)]
@@ -28,6 +29,8 @@ pub struct RoomInfo {
     pub notification_mode: Option<RoomNotificationMode>,
     /// The room's pinned messages.
     pub pinned_event_ids: Vec<String>,
+    /// In a direct message: whether the other person is around.
+    pub presence: Option<Presence>,
 }
 
 /// Sort the room list for display: pending invites first (above everything
@@ -80,6 +83,8 @@ pub struct RoomMemberInfo {
     pub power_level: i64,
     /// Role: "administrator", "moderator", or "member".
     pub role: String,
+    /// Whether they are around.
+    pub presence: Option<Presence>,
 }
 
 /// A user returned by the homeserver's user-directory search.
@@ -111,6 +116,7 @@ mod tests {
             last_activity_ts: Some(1_000),
             notification_mode: None,
             pinned_event_ids: vec![],
+            presence: None,
         };
         assert_eq!(room.id, "!abc:example.com");
         assert_eq!(room.display_name, "Test Room");
@@ -135,6 +141,7 @@ mod tests {
             last_activity_ts: None,
             notification_mode: None,
             pinned_event_ids: vec![],
+            presence: None,
         };
         assert!(!room.is_encrypted);
         assert!(room.is_public);
@@ -156,6 +163,7 @@ mod tests {
             last_activity_ts: None,
             notification_mode: None,
             pinned_event_ids: vec![],
+            presence: None,
         };
         let cloned = room.clone();
         assert_eq!(room.id, cloned.id);
@@ -179,6 +187,7 @@ mod tests {
             last_activity_ts,
             notification_mode: None,
             pinned_event_ids: vec![],
+            presence: None,
         }
     }
 

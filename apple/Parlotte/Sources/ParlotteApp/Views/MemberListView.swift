@@ -162,6 +162,10 @@ struct MemberListView: View {
     private func memberRow(_ member: RoomMemberInfo) -> some View {
         HStack(spacing: Spacing.md) {
             MemberAvatar(userId: member.userId, size: 32)
+                .presenceBadge(
+                    appState.memberPresences[member.userId], size: 10,
+                    background: Color(nsColor: .textBackgroundColor)
+                )
 
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text(member.shownName)

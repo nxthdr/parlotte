@@ -12,9 +12,11 @@ use matrix_sdk::encryption::{
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::api::Direction;
+use matrix_sdk::ruma::events::receipt::ReceiptThread;
 use matrix_sdk::ruma::events::room::message::{
     AddMentions, ReplyWithinThread, RoomMessageEventContent,
 };
@@ -22,9 +24,10 @@ use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
+use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, RoomId, RoomOrAliasId, UInt,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, OwnedUserId, RoomId, RoomOrAliasId, UInt,
 };
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
@@ -42,6 +45,7 @@ use crate::message::{
     OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, UserProfile,
 };
 use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
+use crate::presence::{direct_partner, known_presences, Presence};
 use crate::recovery::RecoveryState;
 use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
 use crate::search::{SearchCoverage, SearchIndex, SearchResult};
@@ -89,6 +93,32 @@ pub struct ParlotteClient {
 }
 
 type SharedSessionListener = Arc<std::sync::Mutex<Option<Arc<dyn SessionChangeListener>>>>;
+
+/// Tell the server that everything up to our joining `room` is read.
+///
+/// An invite is a notification. Synapse means to leave it out once we joined,
+/// but its running totals, updated every 30 seconds, have it: until something
+/// in the room is read, the unread count is one too high.
+async fn mark_invite_read(room: &Room) -> matrix_sdk::Result<()> {
+    // Our join is the newest event, unless someone wrote in the meantime; that
+    // stays unread. It may not have synced yet, so ask for it.
+    let newest = room.messages(MessagesOptions::backward()).await?;
+    let join = newest.chunk.iter().find(|event| {
+        let field = |name| event.raw().get_field::<String>(name).ok().flatten();
+        field("type").as_deref() == Some("m.room.member")
+            && field("state_key").as_deref() == Some(room.own_user_id().as_str())
+    });
+    if let Some(event_id) = join.and_then(|event| event.event_id()) {
+        // Private: the others don't have to see it.
+        room.send_single_receipt(
+            ReceiptType::ReadPrivate,
+            ReceiptThread::Unthreaded,
+            event_id.to_owned(),
+        )
+        .await?;
+    }
+    Ok(())
+}
 
 fn oidc_session_data(client: &Client) -> Option<OidcSessionData> {
     let session = client.oauth().full_session()?;
@@ -708,8 +738,15 @@ impl ParlotteClient {
                 "listing rooms"
             );
             let mut rooms = Vec::with_capacity(joined.len() + invited.len());
+            let mut partners = Vec::with_capacity(joined.len());
+            for room in &joined {
+                partners.push(direct_partner(room).await);
+            }
+            let presences = self
+                .presences(&partners.iter().flatten().cloned().collect::<Vec<_>>())
+                .await;
 
-            for room in joined {
+            for (room, partner) in joined.into_iter().zip(partners) {
                 let display_name = room
                     .display_name()
                     .await
@@ -747,6 +784,7 @@ impl ParlotteClient {
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
+                    presence: partner.and_then(|p| presences.get(&p).copied()),
                 });
             }
 
@@ -778,6 +816,7 @@ impl ParlotteClient {
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
                     notification_mode: None,
                     pinned_event_ids: Vec::new(),
+                    presence: None,
                 });
             }
 
@@ -1345,7 +1384,7 @@ impl ParlotteClient {
         tracing::debug!("sync_once starting");
         let result = self
             .runtime
-            .block_on_large_stack(SyncManager::sync_once(self.client()));
+            .block_on_large_stack(self.sync_manager.sync_once(self.client()));
         match &result {
             Ok(()) => tracing::debug!("sync_once completed"),
             Err(e) => tracing::warn!("sync_once failed: {e}"),
@@ -1886,6 +1925,7 @@ impl ParlotteClient {
             message: format!("invalid room ID: {e}"),
         })?;
         self.runtime.block_on_large_stack(async {
+            let invited = self.client().invited_rooms();
             let joined = self
                 .client()
                 .join_room_by_id_or_alias(&room, &[])
@@ -1893,6 +1933,11 @@ impl ParlotteClient {
                 .map_err(|e| ParlotteError::Room {
                     message: format!("failed to join room: {e}"),
                 })?;
+            if invited.iter().any(|r| r.room_id() == joined.room_id()) {
+                if let Err(e) = mark_invite_read(&joined).await {
+                    tracing::warn!("failed to mark the invite as read: {e}");
+                }
+            }
             Ok(joined.room_id().to_string())
         })
     }
@@ -2048,7 +2093,6 @@ impl ParlotteClient {
 
     /// Send a read receipt for the given event in a room.
     pub fn send_read_receipt(&self, room_id: &str, event_id: &str) -> Result<()> {
-        use matrix_sdk::ruma::events::receipt::ReceiptThread;
         use matrix_sdk::ruma::OwnedEventId;
 
         let client = self.client();
@@ -2070,17 +2114,40 @@ impl ParlotteClient {
                         message: format!("invalid event ID: {e}"),
                     })?;
 
-            room.send_single_receipt(
-                matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::Read,
-                ReceiptThread::Unthreaded,
-                event_id,
-            )
-            .await
-            .map_err(|e| ParlotteError::Room {
-                message: format!("failed to send read receipt: {e}"),
-            })?;
+            room.send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, event_id)
+                .await
+                .map_err(|e| ParlotteError::Room {
+                    message: format!("failed to send read receipt: {e}"),
+                })?;
 
             Ok(())
+        })
+    }
+
+    async fn presences(&self, user_ids: &[OwnedUserId]) -> HashMap<OwnedUserId, Presence> {
+        if !self.sync_manager.has_synced() {
+            return HashMap::new();
+        }
+        known_presences(self.client(), user_ids).await
+    }
+
+    /// Tell others whether the user is around, with every sync that follows, and
+    /// also right away if `now`. `None` shows them as offline while they are
+    /// connected. A new client says `Online`, so to say anything else from the
+    /// start, call this before the first sync.
+    pub fn set_presence(&self, presence: Option<Presence>, now: bool) -> Result<()> {
+        let state = match presence {
+            Some(Presence::Online) => PresenceState::Online,
+            Some(Presence::Away) => PresenceState::Unavailable,
+            None => PresenceState::Offline,
+        };
+        self.runtime.block_on_large_stack(async {
+            self.client()
+                .set_presence(state, None, now)
+                .await
+                .map_err(|e| ParlotteError::Network {
+                    message: format!("failed to set presence: {e}"),
+                })
         })
     }
 
@@ -2295,9 +2362,13 @@ impl ParlotteClient {
                         message: format!("failed to fetch members: {e}"),
                     })?;
 
+            let user_ids: Vec<_> = members.iter().map(|m| m.user_id().to_owned()).collect();
+            let presences = self.presences(&user_ids).await;
+
             Ok(members
                 .into_iter()
                 .map(|m| RoomMemberInfo {
+                    presence: presences.get(m.user_id()).copied(),
                     user_id: m.user_id().to_string(),
                     display_name: m.display_name().map(|s| s.to_owned()),
                     avatar_url: m.avatar_url().map(|u| u.to_string()),
@@ -3430,6 +3501,17 @@ mod tests {
         ));
         ops.push(("join_room", op(|c, r| c.join_room(r))));
         check_all(ops, "not-a-room-id", is_room, "invalid room ID");
+    }
+
+    #[test]
+    fn set_presence_needs_a_session() {
+        let client = client();
+        assert!(matches!(
+            client.set_presence(Some(Presence::Away), true),
+            Err(ParlotteError::Network { .. })
+        ));
+        // Only remembered for the first sync.
+        client.set_presence(None, false).unwrap();
     }
 
     #[test]

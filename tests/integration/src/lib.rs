@@ -491,6 +491,49 @@ mod tests {
         );
     }
 
+    // -- Test: Accepting an invite marks it as read --
+
+    /// Synapse's unread count would otherwise include the invite, but only once
+    /// a job that runs every 30 seconds has; so check the receipt instead.
+    #[test]
+    fn accepting_an_invite_marks_it_read() {
+        require_synapse();
+        let (alice, _alice_id) = register_and_login("inviteread_alice");
+        let (bob, bob_id) = register_and_login("inviteread_bob");
+        let room_id = alice.create_room("Invite", false).unwrap();
+        alice.sync_once().unwrap();
+        alice.invite_user(&room_id, &bob_id).unwrap();
+        bob.sync_once().unwrap();
+        bob.join_room(&room_id).unwrap();
+
+        let token = bob.session().unwrap().access_token;
+        let sync: serde_json::Value = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            reqwest::Client::new()
+                .get(format!("{HOMESERVER_URL}/_matrix/client/v3/sync?timeout=0"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap()
+        });
+        let room = &sync["rooms"]["join"][&room_id];
+        let events = room["timeline"]["events"].as_array().unwrap();
+        let join = events
+            .iter()
+            .rfind(|e| e["type"] == "m.room.member" && e["state_key"] == *bob_id)
+            .expect("bob's join");
+        let receipts = room["ephemeral"]["events"].as_array().unwrap();
+        assert!(
+            receipts.iter().any(|e| {
+                let read = &e["content"][join["event_id"].as_str().unwrap()]["m.read.private"];
+                e["type"] == "m.receipt" && read[&bob_id].is_object()
+            }),
+            "no receipt for the join in {receipts:?}"
+        );
+    }
+
     // -- Test: User directory search finds a registered user --
 
     #[test]

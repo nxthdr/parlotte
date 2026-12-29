@@ -31,6 +31,8 @@ Modules:
 - `room.rs` — `RoomInfo` data type
 - `message.rs` — `MessageInfo`, `SessionInfo` data types
 - `sync.rs` — `SyncManager` for background sync lifecycle
+- `presence.rs` — who is online or away, read from the SDK's store with each
+  room list and member list
 - `checkpoint.rs` — a sync position a few seconds old, gone back to when a
   session is restored: the SDK saves its own position before the messages, so
   dying in between lost them

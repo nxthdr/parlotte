@@ -9,6 +9,7 @@ mod event_cache;
 pub mod image_packs;
 pub mod message;
 pub mod notifications;
+pub mod presence;
 pub mod recovery;
 pub mod room;
 pub mod search;
@@ -30,6 +31,7 @@ pub use message::{
     OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, ThreadInfo, UserProfile,
 };
 pub use notifications::RoomNotificationMode;
+pub use presence::Presence;
 pub use recovery::RecoveryState;
 pub use room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
 pub use search::{SearchCoverage, SearchResult};

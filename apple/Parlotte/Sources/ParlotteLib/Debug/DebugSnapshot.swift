@@ -73,6 +73,13 @@ enum DebugJSON {
             ] as [String: Any],
             "typingUsers": s.typingUsers,
             "currentRoomTypingUsers": s.currentRoomTypingUsers,
+            // By presence, since a path can't have a user ID (it has dots).
+            "memberPresences": [
+                "online": s.memberPresences.filter { $0.value == .online }.keys.sorted(),
+                "away": s.memberPresences.filter { $0.value == .away }.keys.sorted(),
+            ],
+            "sharesPresence": s.sharesPresence,
+            "ownPresence": opt(s.ownPresence.map { String(describing: $0) }),
             "ignoredUsers": hidden.sorted(),
             "recovery": [
                 "state": String(describing: s.recoveryState),
@@ -102,6 +109,8 @@ enum DebugJSON {
             "isDirect": r.isDirect,
             "isInvited": r.isInvited,
             "topic": opt(r.topic),
+            // online or away; null for offline, unknown, or not a direct message.
+            "presence": opt(r.presence.map { String(describing: $0) }),
             "lastActivityTs": opt(r.lastActivityTs),
             // all, mentions or muted; null for an invite.
             "notificationMode": opt(r.notificationMode.map(notificationMode)),
@@ -205,6 +214,7 @@ enum DebugJSON {
             "displayName": opt(m.displayName),
             "powerLevel": m.powerLevel,
             "role": m.role,
+            "presence": opt(m.presence.map { String(describing: $0) }),
         ]
     }
 

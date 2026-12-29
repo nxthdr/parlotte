@@ -510,11 +510,21 @@ enum DebugCommands {
             s.appearance = mode
             return [:]
         },
+        "set_idle": Command(args: "seconds", help: "Pretend the Mac was last used that long ago (5 min = away)") { a, s in
+            let seconds = TimeInterval(try a.int("seconds"))
+            s.idleSecondsProvider = { seconds }
+            await s.reportPresence()
+            return [:]
+        },
         "set_notifications": Command(args: "enabled=true|false", help: "Toggle local notifications") { a, s in
             s.notificationsEnabled = a.bool("enabled", default: true)
             return [:]
         },
 
+        "set_shares_presence": Command(args: "enabled=true|false", help: "Toggle showing others whether we're online") { a, s in
+            s.sharesPresence = a.bool("enabled", default: true)
+            return [:]
+        },
         "set_link_previews": Command(args: "enabled=true|false", help: "Toggle link previews in unencrypted rooms") { a, s in
             s.linkPreviewsEnabled = a.bool("enabled", default: true)
             return [:]
