@@ -52,12 +52,15 @@ struct SyncGeneration {
 /// Manages the Matrix sync loop lifecycle.
 pub(crate) struct SyncManager {
     current: Mutex<Option<SyncGeneration>>,
+    /// Whether the server has answered a sync since launch.
+    has_synced: Arc<AtomicBool>,
 }
 
 impl SyncManager {
     pub fn new() -> Self {
         Self {
             current: Mutex::new(None),
+            has_synced: Arc::default(),
         }
     }
 
@@ -69,8 +72,13 @@ impl SyncManager {
             .is_some_and(|g| !g.join.is_finished())
     }
 
+    /// Until this is true, what is stored about others may be long outdated.
+    pub fn has_synced(&self) -> bool {
+        self.has_synced.load(Ordering::SeqCst)
+    }
+
     /// Run a single sync request. Useful for tests and one-shot operations.
-    pub async fn sync_once(client: &matrix_sdk::Client) -> Result<()> {
+    pub async fn sync_once(&self, client: &matrix_sdk::Client) -> Result<()> {
         // Zero timeout: return immediately with whatever is new. The default
         // (30s long-poll) made a relaunch with no fresh activity sit on
         // "connecting" with an empty room list until the server gave up —
@@ -82,6 +90,7 @@ impl SyncManager {
             .map_err(|e| ParlotteError::Sync {
                 message: e.to_string(),
             })?;
+        self.has_synced.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -179,6 +188,7 @@ impl SyncManager {
         let settings = SyncSettings::default().timeout(Duration::from_secs(30));
         let loop_client = client.clone();
         let loop_stop = stop_flag.clone();
+        let has_synced = self.has_synced.clone();
         let checkpoint = Arc::new(SyncCheckpoint::default());
 
         let loop_listener = listener.clone();
@@ -202,11 +212,13 @@ impl SyncManager {
                 let cb_listener = loop_listener.clone();
                 let cb_stop = loop_stop.clone();
                 let cb_checkpoint = checkpoint.clone();
+                let cb_has_synced = has_synced.clone();
                 let result = loop_client
                     .sync_with_callback(settings.clone(), |response| {
                         let listener = cb_listener.clone();
                         let stop_flag = cb_stop.clone();
                         let checkpoint = cb_checkpoint.clone();
+                        cb_has_synced.store(true, Ordering::SeqCst);
                         async move {
                             checkpoint.reached(&response.next_batch);
                             // Check before notifying so no update fires after

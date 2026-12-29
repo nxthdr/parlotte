@@ -206,6 +206,23 @@ struct ProfileView: View {
             }
 
             VStack(alignment: .leading, spacing: Spacing.sm) {
+                Text("Presence")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppColor.textTertiary)
+                    .textCase(.uppercase)
+
+                Toggle("Show when I'm online", isOn: Binding(
+                    get: { appState.sharesPresence },
+                    set: { appState.sharesPresence = $0 }
+                ))
+                .font(.messageBody)
+                Text("People you share rooms with see if you're online, or away from your Mac.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppColor.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: Spacing.sm) {
                 Text("Link previews")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppColor.textTertiary)

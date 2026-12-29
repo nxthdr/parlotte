@@ -180,8 +180,9 @@ use parlotte_core::{
     MatrixSessionData as CoreMatrixSessionData, MessageBatch as CoreMessageBatch,
     MessageInfo as CoreMessageInfo, OidcSessionData as CoreOidcSessionData,
     PackImage as CorePackImage, ParlotteClient as CoreClient, ParlotteError as CoreError,
-    PublicRoomInfo as CorePublicRoomInfo, PublicRoomsPage as CorePublicRoomsPage,
-    ReactionInfo as CoreReactionInfo, RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
+    Presence as CorePresence, PublicRoomInfo as CorePublicRoomInfo,
+    PublicRoomsPage as CorePublicRoomsPage, ReactionInfo as CoreReactionInfo,
+    RecoveryState as CoreRecoveryState, RoomInfo as CoreRoomInfo,
     RoomMemberInfo as CoreRoomMemberInfo, RoomNotificationMode as CoreRoomNotificationMode,
     SessionChangeEvent as CoreSessionChangeEvent, SessionInfo as CoreSessionInfo,
     SsoProvider as CoreSsoProvider, UserProfile as CoreUserProfile,
@@ -252,6 +253,9 @@ pub struct RoomInfo {
     pub notification_mode: Option<RoomNotificationMode>,
     #[uniffi(default = [])]
     pub pinned_event_ids: Vec<String>,
+    /// In a direct message: whether the other person is around.
+    #[uniffi(default = None)]
+    pub presence: Option<Presence>,
 }
 
 impl From<CoreRoomInfo> for RoomInfo {
@@ -268,6 +272,34 @@ impl From<CoreRoomInfo> for RoomInfo {
             last_activity_ts: r.last_activity_ts,
             notification_mode: r.notification_mode.map(Into::into),
             pinned_event_ids: r.pinned_event_ids,
+            presence: r.presence.map(Into::into),
+        }
+    }
+}
+
+/// Whether someone is around; `None` where this is used means offline or
+/// unknown.
+#[derive(uniffi::Enum)]
+pub enum Presence {
+    Online,
+    /// Connected, but not at their device.
+    Away,
+}
+
+impl From<CorePresence> for Presence {
+    fn from(p: CorePresence) -> Self {
+        match p {
+            CorePresence::Online => Self::Online,
+            CorePresence::Away => Self::Away,
+        }
+    }
+}
+
+impl From<Presence> for CorePresence {
+    fn from(p: Presence) -> Self {
+        match p {
+            Presence::Online => Self::Online,
+            Presence::Away => Self::Away,
         }
     }
 }
@@ -549,6 +581,8 @@ pub struct RoomMemberInfo {
     pub avatar_url: Option<String>,
     pub power_level: i64,
     pub role: String,
+    #[uniffi(default = None)]
+    pub presence: Option<Presence>,
 }
 
 impl From<CoreRoomMemberInfo> for RoomMemberInfo {
@@ -559,6 +593,7 @@ impl From<CoreRoomMemberInfo> for RoomMemberInfo {
             avatar_url: m.avatar_url,
             power_level: m.power_level,
             role: m.role,
+            presence: m.presence.map(Into::into),
         }
     }
 }
@@ -1026,6 +1061,12 @@ impl ParlotteClientFFI {
         event_id: String,
     ) -> Result<(), ParlotteError> {
         Ok(self.inner.send_read_receipt(&room_id, &event_id)?)
+    }
+
+    /// Tell others whether the user is around, with every sync that follows, and
+    /// also right away if `now`. `None` shows them as offline.
+    pub fn set_presence(&self, presence: Option<Presence>, now: bool) -> Result<(), ParlotteError> {
+        Ok(self.inner.set_presence(presence.map(Into::into), now)?)
     }
 
     pub fn send_typing_notice(

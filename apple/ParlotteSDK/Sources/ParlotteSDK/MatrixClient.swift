@@ -211,6 +211,13 @@ public actor MatrixClient {
         }.value
     }
 
+    public func setPresence(_ presence: Presence?, now: Bool) async throws {
+        let ffi = self.ffi
+        try await runBlocking {
+            try ffi.setPresence(presence: presence, now: now)
+        }.value
+    }
+
     public func sendTypingNotice(roomId: String, isTyping: Bool) async throws {
         let ffi = self.ffi
         try await runBlocking {

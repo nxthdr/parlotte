@@ -21,7 +21,7 @@ Uninstalling Parlotte removes all of the above.
 
 ## Data Parlotte sends over the network
 
-Parlotte connects only to the Matrix homeserver you configure. All Matrix protocol traffic — messages, presence, device verification, media uploads — goes directly to that homeserver.
+Parlotte connects only to the Matrix homeserver you configure. All Matrix protocol traffic — messages, presence (whether you are online, or away from your Mac; you can turn this off in your profile), device verification, media uploads — goes directly to that homeserver.
 
 - We do not operate a homeserver.
 - We do not proxy, inspect, or log any of your traffic.

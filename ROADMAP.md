@@ -67,7 +67,7 @@ in the code, CLAUDE.md and git history.
 - [x] Profile (display name, avatar)
 - [x] Light and dark mode, design system
 - [x] Redesigned room list, header, composer and message grouping
-- [ ] Presence indicators
+- [x] Presence indicators
 - [x] Quick switcher (Cmd+K)
 
 ## Testing and CI

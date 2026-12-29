@@ -90,6 +90,9 @@ final class MockMatrixClient: @preconcurrency MatrixClientProtocol {
     var reportContentError: Error?
     var sendReactionResult: String = "$reaction:example.com"
     var sendTypingNoticeError: Error?
+    var setPresenceCalls: [Presence?] = []
+    /// Those that were only for the syncs that follow.
+    var preparedPresences: [Presence?] = []
     var sendAttachmentError: Error?
     var downloadMediaError: Error?
     var downloadMediaResult: Data = Data()
@@ -182,6 +185,11 @@ final class MockMatrixClient: @preconcurrency MatrixClientProtocol {
 
     func sendReadReceipt(roomId: String, eventId: String) async throws {
         sendReadReceiptCalls.append((roomId, eventId))
+    }
+
+    func setPresence(_ presence: Presence?, now: Bool) async throws {
+        if now { setPresenceCalls.append(presence) } else { preparedPresences.append(presence) }
+        try errorFor(nil)
     }
 
     func sendTypingNotice(roomId: String, isTyping: Bool) async throws {

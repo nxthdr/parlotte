@@ -22,9 +22,10 @@ use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventType};
+use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, RoomId, RoomOrAliasId, UInt,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, OwnedUserId, RoomId, RoomOrAliasId, UInt,
 };
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
@@ -42,6 +43,7 @@ use crate::message::{
     OidcSessionData, ReactionInfo, SessionInfo, SsoProvider, UserProfile,
 };
 use crate::notifications::{NotificationModes, RoomNotificationMode, UnreadCounts};
+use crate::presence::{direct_partner, known_presences, Presence};
 use crate::recovery::RecoveryState;
 use crate::room::{PublicRoomInfo, PublicRoomsPage, RoomInfo, RoomMemberInfo, UserSearchResult};
 use crate::search::{SearchCoverage, SearchIndex, SearchResult};
@@ -708,8 +710,15 @@ impl ParlotteClient {
                 "listing rooms"
             );
             let mut rooms = Vec::with_capacity(joined.len() + invited.len());
+            let mut partners = Vec::with_capacity(joined.len());
+            for room in &joined {
+                partners.push(direct_partner(room).await);
+            }
+            let presences = self
+                .presences(&partners.iter().flatten().cloned().collect::<Vec<_>>())
+                .await;
 
-            for room in joined {
+            for (room, partner) in joined.into_iter().zip(partners) {
                 let display_name = room
                     .display_name()
                     .await
@@ -747,6 +756,7 @@ impl ParlotteClient {
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
+                    presence: partner.and_then(|p| presences.get(&p).copied()),
                 });
             }
 
@@ -778,6 +788,7 @@ impl ParlotteClient {
                     last_activity_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
                     notification_mode: None,
                     pinned_event_ids: Vec::new(),
+                    presence: None,
                 });
             }
 
@@ -1345,7 +1356,7 @@ impl ParlotteClient {
         tracing::debug!("sync_once starting");
         let result = self
             .runtime
-            .block_on_large_stack(SyncManager::sync_once(self.client()));
+            .block_on_large_stack(self.sync_manager.sync_once(self.client()));
         match &result {
             Ok(()) => tracing::debug!("sync_once completed"),
             Err(e) => tracing::warn!("sync_once failed: {e}"),
@@ -2084,6 +2095,33 @@ impl ParlotteClient {
         })
     }
 
+    async fn presences(&self, user_ids: &[OwnedUserId]) -> HashMap<OwnedUserId, Presence> {
+        if !self.sync_manager.has_synced() {
+            return HashMap::new();
+        }
+        known_presences(self.client(), user_ids).await
+    }
+
+    /// Tell others whether the user is around, with every sync that follows, and
+    /// also right away if `now`. `None` shows them as offline while they are
+    /// connected. A new client says `Online`, so to say anything else from the
+    /// start, call this before the first sync.
+    pub fn set_presence(&self, presence: Option<Presence>, now: bool) -> Result<()> {
+        let state = match presence {
+            Some(Presence::Online) => PresenceState::Online,
+            Some(Presence::Away) => PresenceState::Unavailable,
+            None => PresenceState::Offline,
+        };
+        self.runtime.block_on_large_stack(async {
+            self.client()
+                .set_presence(state, None, now)
+                .await
+                .map_err(|e| ParlotteError::Network {
+                    message: format!("failed to set presence: {e}"),
+                })
+        })
+    }
+
     /// Send a typing notice for the given room.
     /// The SDK internally debounces repeated calls with `is_typing: true`.
     pub fn send_typing_notice(&self, room_id: &str, is_typing: bool) -> Result<()> {
@@ -2295,9 +2333,13 @@ impl ParlotteClient {
                         message: format!("failed to fetch members: {e}"),
                     })?;
 
+            let user_ids: Vec<_> = members.iter().map(|m| m.user_id().to_owned()).collect();
+            let presences = self.presences(&user_ids).await;
+
             Ok(members
                 .into_iter()
                 .map(|m| RoomMemberInfo {
+                    presence: presences.get(m.user_id()).copied(),
                     user_id: m.user_id().to_string(),
                     display_name: m.display_name().map(|s| s.to_owned()),
                     avatar_url: m.avatar_url().map(|u| u.to_string()),
@@ -3430,6 +3472,17 @@ mod tests {
         ));
         ops.push(("join_room", op(|c, r| c.join_room(r))));
         check_all(ops, "not-a-room-id", is_room, "invalid room ID");
+    }
+
+    #[test]
+    fn set_presence_needs_a_session() {
+        let client = client();
+        assert!(matches!(
+            client.set_presence(Some(Presence::Away), true),
+            Err(ParlotteError::Network { .. })
+        ));
+        // Only remembered for the first sync.
+        client.set_presence(None, false).unwrap();
     }
 
     #[test]

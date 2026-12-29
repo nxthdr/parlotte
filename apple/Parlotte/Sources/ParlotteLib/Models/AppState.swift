@@ -134,6 +134,17 @@ public final class AppState {
         }
     }
 
+    /// Whether others may see if the user is online or away; if not, they look
+    /// offline. Persisted per profile, and kept after a logout: showing someone
+    /// who chose not to be seen is the worse mistake.
+    public var sharesPresence: Bool = true {
+        didSet {
+            guard sharesPresence != oldValue else { return }
+            Self.defaults.set(sharesPresence, forKey: key("sharesPresence"))
+            Task { await reportPresence() }
+        }
+    }
+
     @ObservationIgnored let linkPreviewStore = LinkPreviewStore()
 
     /// Dispatcher for OS notifications. Injected by the app at launch; tests
@@ -228,6 +239,7 @@ public final class AppState {
             // first back-pagination updates this from the timeline.
             hasMoreMessages = true
             memberProfiles = [:]
+            memberPresences = [:]
             if let roomId = selectedRoomId {
                 // Optimistically clear unread count immediately
                 if let idx = rooms.firstIndex(where: { $0.id == roomId }) {
@@ -328,6 +340,15 @@ public final class AppState {
     /// Populated automatically when a room is selected.
     public var memberProfiles: [String: (displayName: String?, avatarUrl: String?)] = [:]
 
+    /// Which members of the open room are around; see AppState+Presence.swift.
+    public internal(set) var memberPresences: [String: Presence] = [:]
+    /// What the server was last told about us; nil is offline.
+    @ObservationIgnored var ownPresence: Presence? = .online
+    @ObservationIgnored var isReportingPresence = false
+    @ObservationIgnored var presenceTask: Task<Void, Never>?
+    /// Seconds since the keyboard, mouse or trackpad was last used, in any app.
+    var idleSecondsProvider: () -> TimeInterval = AppState.systemIdleSeconds
+
     /// Globally ignored users (`m.ignored_user_list`). Loaded after login,
     /// refreshed on every sync tick, cleared on logout.
     public var ignoredUsers: Set<String> = []
@@ -389,6 +410,9 @@ public final class AppState {
             self.notificationsEnabled = enabled
         }
         self.linkPreviewsEnabled = Self.defaults.bool(forKey: "parlotte.\(profile).linkPreviewsEnabled")
+        if let shares = Self.defaults.object(forKey: "parlotte.\(profile).sharesPresence") as? Bool {
+            self.sharesPresence = shares
+        }
         self.recoveryNudgeDismissedBy = Set(
             Self.defaults.stringArray(forKey: "parlotte.\(profile).recoveryNudgeDismissedBy") ?? []
         )
@@ -474,6 +498,7 @@ public final class AppState {
             isLoggedIn = true
             isSyncActive = true
             observeSessionChanges()
+            await preparePresence()
             try await client.syncOnce()
             await fetchProfile()
             await refreshIgnoredUsers()
@@ -558,6 +583,7 @@ public final class AppState {
         isSyncActive = true
         observeSessionChanges()
         let epoch = sessionEpoch
+        await preparePresence()
         // Show the rooms saved on this device right away: the sync can take
         // long, or never answer. (After a fresh login there are none.)
         await refreshRooms()
@@ -703,6 +729,8 @@ public final class AppState {
         avatarUrl = nil
         rooms = []
         memberProfiles = [:]
+        memberPresences = [:]
+        stopReportingPresence()
         ignoredUsers = []
         pendingIgnored = []
         pendingUnignored = []
@@ -1438,6 +1466,8 @@ public final class AppState {
             // Only update if still on the same room
             if selectedRoomId == roomId {
                 memberProfiles = profiles
+                let presences = Dictionary(uniqueKeysWithValues: members.compactMap { m in m.presence.map { (m.userId, $0) } })
+                if memberPresences != presences { memberPresences = presences }
             }
         } catch {
             // Non-fatal
@@ -1754,6 +1784,7 @@ public final class AppState {
         let listener = SyncUpdateHandler(appState: self)
         do {
             try client.startSync(listener: listener)
+            startReportingPresence()
         } catch {
             isSyncActive = false
         }

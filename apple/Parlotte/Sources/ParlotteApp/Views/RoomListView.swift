@@ -249,6 +249,7 @@ private struct RoomRow: View {
                 isPublic: room.isPublic,
                 size: AvatarSize.roomList
             )
+            .presenceBadge(room.presence, size: 11, background: AppColor.sidebarBackground)
 
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 HStack {

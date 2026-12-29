@@ -37,6 +37,9 @@ public protocol MatrixClientProtocol: Sendable {
     func sendReaction(roomId: String, eventId: String, key: String) async throws -> String
     func redactReaction(roomId: String, reactionEventId: String) async throws
     func sendReadReceipt(roomId: String, eventId: String) async throws
+    /// Tell others whether the user is around, with every sync that follows, and
+    /// also right away if `now`. Nil shows them as offline.
+    func setPresence(_ presence: Presence?, now: Bool) async throws
     func sendTypingNotice(roomId: String, isTyping: Bool) async throws
     @discardableResult
     /// `recording` is Opus in a CAF file, `waveform` its levels from 0 to 1.

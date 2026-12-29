@@ -382,6 +382,46 @@ struct MessagingScenarios {
         }
     }
 
+    @Test("The other person of a direct message shows as online or away, unless they hide it")
+    func presence() async throws {
+        try await E2EWorld.run("presence") { w in
+            let (alice, bob) = try await w.pair()
+            // Whether this Mac is being used doesn't matter here.
+            try await alice.cmd("set_idle", ["seconds": 0])
+            try await bob.cmd("set_idle", ["seconds": 0])
+            let created = try await alice.cmd("create_dm", ["user": bob.user.userId])
+            let room = try #require(created["roomId"] as? String)
+            try await bob.wait("rooms.*.id", "contains", room)
+            try await bob.cmd("join_room", ["room": room])
+
+            try await alice.wait("rooms.0.presence", "eq", "online")
+            try await bob.wait("rooms.0.presence", "eq", "online")
+
+            try await bob.cmd("set_idle", ["seconds": 600])
+            try await alice.wait("rooms.0.presence", "eq", "away")
+            try await alice.open(room)
+            try await alice.wait("memberPresences.away", "contains", bob.user.userId)
+
+            try await bob.cmd("set_idle", ["seconds": 0])
+            try await alice.wait("rooms.0.presence", "eq", "online")
+            try await alice.wait("memberPresences.online", "contains", bob.user.userId)
+
+            // Hidden: also while writing, and after a relaunch.
+            try await bob.cmd("set_shares_presence", ["enabled": false])
+            try await alice.wait("rooms.0.presence", "ne", "online")
+            try #require(try await alice.state("rooms.0.presence") == nil)
+            try await bob.restart()
+            try await bob.wait("connectionState", "eq", "syncing", timeout: 30)
+            try await bob.cmd("send_message", ["room": room, "body": "boo"])
+            try await alice.wait("messages.-1.body", "eq", "boo")
+            try #require(try await alice.state("rooms.0.presence") == nil)
+
+            try await bob.cmd("set_idle", ["seconds": 0])
+            try await bob.cmd("set_shares_presence", ["enabled": true])
+            try await alice.wait("rooms.0.presence", "eq", "online")
+        }
+    }
+
     @Test("Attachments upload and arrive as images")
     func attachment() async throws {
         try await E2EWorld.run("attachment") { w in
