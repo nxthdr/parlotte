@@ -441,7 +441,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -1873,7 +1873,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "windows-link 0.100.0",
 ]
 
@@ -2168,7 +2168,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3d65d46b7379dd0afa4a42f9b2269821d31afdee0111b5e0d74e3bee03553a0"
 dependencies = [
  "matrix-pickle-derive",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -2229,7 +2229,7 @@ dependencies = [
  "sha2 0.11.3",
  "strass",
  "tempfile",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -2266,7 +2266,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "strass",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2288,7 +2288,7 @@ dependencies = [
  "ruma",
  "serde",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2326,7 +2326,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "subtle",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "time",
  "tokio",
  "tokio-stream",
@@ -2362,7 +2362,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "sha2 0.11.3",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tracing",
  "uuid",
@@ -2394,7 +2394,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tracing",
  "vodozemac",
@@ -2420,7 +2420,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "sha2 0.11.3",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "zeroize",
 ]
 
@@ -2486,7 +2486,7 @@ dependencies = [
  "ruma",
  "serde",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2512,7 +2512,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "smallvec",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2787,7 +2787,7 @@ dependencies = [
  "mime",
  "rusqlite",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tracing",
  "url",
@@ -3028,7 +3028,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tokio",
  "tracing",
  "web-time",
@@ -3051,7 +3051,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3328,7 +3328,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -3366,7 +3366,7 @@ dependencies = [
  "serde",
  "serde_html_form",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "url",
  "web-time",
 ]
@@ -3395,7 +3395,7 @@ dependencies = [
  "serde",
  "serde_html_form",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "time",
  "tracing",
  "url",
@@ -3421,7 +3421,7 @@ dependencies = [
  "ruma-macros",
  "serde",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tracing",
  "web-time",
  "wildmatch",
@@ -3443,7 +3443,7 @@ dependencies = [
  "ruma-signatures",
  "serde",
  "serde_json",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "tracing",
 ]
 
@@ -3466,7 +3466,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "298498dd2676dc94ffb81649531a37984ec21788cb1735c2ea9c85cbfa462247"
 dependencies = [
  "js_int",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -3500,7 +3500,7 @@ dependencies = [
  "ruma-events",
  "serde_json",
  "sha2 0.11.3",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -4193,11 +4193,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.30"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e72bd5725cd8a3a56d81a92de131c7ee547b4197a9936e3002faa58f2ab4fbf9"
+checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
 dependencies = [
- "thiserror-impl 2.0.30",
+ "thiserror-impl 2.0.31",
 ]
 
 [[package]]
@@ -4213,9 +4213,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.30"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ae202eebd806adbad2b4f062a93543f8994f95f6fb710b3a6a57b4b1a3f6b38"
+checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4703,7 +4703,7 @@ dependencies = [
  "serde",
  "syn 2.0.119",
  "target-lexicon",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "toml",
  "uniffi_meta",
 ]
@@ -4844,7 +4844,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "subtle",
- "thiserror 2.0.30",
+ "thiserror 2.0.31",
  "x25519-dalek",
  "zeroize",
 ]
